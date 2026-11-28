@@ -40,6 +40,25 @@ def test_agents_install_with_real_paths(tmp_path):
         dest = str(tmp_path / f"{label}.plist")
         agent_cmd(label, "on", runner=fake_runner_factory([]), dest=dest)
         text = open(dest).read()
-        assert "__" not in text and BASE in text
+        assert "__" not in text and (BASE in text or "The Time Tracker.app" in text)
         assert os.path.expanduser("~/.usage/") in text
     assert sys.executable in open(str(tmp_path / "com.usage.tracker.plist")).read()
+
+
+def test_install_app_bundle(tmp_path):
+    import sys
+    import cli
+    app = cli.install_app()
+    assert app == str(tmp_path / "The Time Tracker.app")
+    exe = os.path.join(app, "Contents", "MacOS", "TTT")
+    assert os.access(exe, os.X_OK)
+    info = open(os.path.join(app, "Contents", "Info.plist")).read()
+    assert "__" not in info and cli.BASE in info and sys.executable in info
+    assert "The Time Tracker" in info and os.path.exists(os.path.join(app, "Contents", "Resources", "AppIcon.icns"))
+
+
+def test_menubar_on_runs_the_app(tmp_path):
+    from cli import menubar_cmd
+    dest = str(tmp_path / "com.usage.menubar.plist")
+    menubar_cmd("on", runner=fake_runner_factory([]), dest=dest)
+    assert "The Time Tracker.app/Contents/MacOS/TTT" in open(dest).read()

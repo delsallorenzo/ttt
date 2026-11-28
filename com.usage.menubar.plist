@@ -6,8 +6,13 @@
     <string>com.usage.menubar</string>
     <key>ProgramArguments</key>
     <array>
-        <string>__REPO__/menubar</string>
+        <string>__APP__/Contents/MacOS/TTT</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TTT_PYTHON</key>
+        <string>__PYTHON__</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

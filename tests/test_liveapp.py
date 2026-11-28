@@ -28,12 +28,11 @@ def test_move_item_path_full(tmp_path):
         {"type": "path", "value": os.path.expanduser("~/Downloads/new/")}]
 
 
-def test_move_item_rejects_other(tmp_path):
-    from cli import move_item
+def test_move_item_other_removes_rule(tmp_path):
+    from cli import move_item, load_simple_yaml
     p = _yaml(tmp_path, "a:\n  - {type: domain, value: x.com}\n")
-    before = open(p).read()
-    assert "other" in move_item(p, "site", "x.com", "other")
-    assert open(p).read() == before
+    assert "always goes to other" in move_item(p, "site", "x.com", "other")
+    assert load_simple_yaml(p) == {"a": [], "other": [{"type": "domain", "value": "x.com"}]}
 
 
 S = {"sites": [("x.com", 60), ("y.com", 30)], "apps": [("Figma", 90)],
@@ -104,12 +103,25 @@ def test_enter_on_site_menu_confirm_move():
     from cli import handle_key
     st, cols = _grid()
     assert handle_key(st, "enter", cols, NAMES) is None
-    assert st["menu"]["options"] == ["work", "+ new container"]
+    assert st["menu"]["options"] == ["work", "other", "ignored", "+ new container"]
     handle_key(st, "enter", cols, NAMES)
     assert st["menu"] is None and st["prompt"]["kind"] == "confirm"
-    assert "x.com" in st["prompt"]["text"] and "work" in st["prompt"]["text"]
-    assert handle_key(st, "s", cols, NAMES) == ("move", ("site", "x.com", 60), "work")
+    t = st["prompt"]["text"]
+    assert "x.com" in t and "work" in t and "[g] only this day" in t and "[s] always" in t
+    assert handle_key(st, "s", cols, NAMES) == ("move", ("site", "x.com", 60), "work", "always")
     assert st["prompt"] is None
+
+
+def test_confirm_g_moves_only_this_period_and_y_is_always():
+    from cli import handle_key
+    for key, how in (("g", "period"), ("G", "period"), ("y", "always")):
+        st, cols = _grid()
+        st["view"] = "weekly"
+        handle_key(st, "enter", cols, NAMES)
+        handle_key(st, "down", cols, NAMES)  # other
+        handle_key(st, "enter", cols, NAMES)
+        assert "only this week" in st["prompt"]["text"]
+        assert handle_key(st, key, cols, NAMES) == ("move", ("site", "x.com", 60), "other", how)
 
 
 def test_confirm_no_cancels():
@@ -126,13 +138,15 @@ def test_new_container_asks_name_then_confirms():
     st, cols = _grid()
     handle_key(st, "enter", cols, NAMES)
     handle_key(st, "down", cols, NAMES)
+    handle_key(st, "down", cols, NAMES)
+    handle_key(st, "down", cols, NAMES)
     handle_key(st, "enter", cols, NAMES)
     assert st["prompt"]["kind"] == "name"
     for ch in "blog":
         handle_key(st, ch, cols, NAMES)
     handle_key(st, "enter", cols, NAMES)
     assert st["prompt"]["kind"] == "confirm"
-    assert handle_key(st, "s", cols, NAMES) == ("move", ("site", "x.com", 60), "blog")
+    assert handle_key(st, "s", cols, NAMES) == ("move", ("site", "x.com", 60), "blog", "always")
 
 
 def test_enter_on_container_renames_but_not_other():
@@ -291,7 +305,7 @@ def test_empty_past_day_label_is_that_day(tmp_path):
     write_samples(db, [{"ts": now, "is_idle": 0, "app_name": "Dia", "success": "ok"}])
     parts, msg = live_parts(db, "daily", now, offset=-3)
     day = _t.strftime("%a %b %d", _t.localtime(now - 3 * 86400))
-    assert parts is None and day in msg and "today" not in msg
+    assert parts is None and day in msg and "Today" not in msg
 
 
 def test_long_paths_keep_the_last_folder():

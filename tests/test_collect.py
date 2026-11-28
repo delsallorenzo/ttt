@@ -59,3 +59,32 @@ def test_dia_sample_has_profile(monkeypatch):
     monkeypatch.setattr(collect, "_run", broken)
     s = collect.collect_sample(1)
     assert s["profile"] is None and s["success"] == "ok"
+
+
+def _app(monkeypatch, name="Figma", idle=999, busy=False):
+    import collect
+    monkeypatch.setattr(collect, "_front_asn", lambda: "ASN")
+    monkeypatch.setattr(collect, "_app_info", lambda asn: (name, "x"))
+    monkeypatch.setattr(collect, "_idle_seconds", lambda: idle)
+    monkeypatch.setattr(collect, "_run", lambda args, timeout=8: "")
+    monkeypatch.setattr(collect, "av_busy", lambda: busy)
+    return collect
+
+
+def test_idle_after_two_minutes(monkeypatch):
+    c = _app(monkeypatch, idle=119)
+    assert c.IDLE_SECS == 120 and c.collect_sample(1)["is_idle"] == 0
+    c = _app(monkeypatch, idle=121)
+    assert c.collect_sample(1)["is_idle"] == 1
+
+
+def test_mic_or_camera_on_is_not_idle(monkeypatch):
+    c = _app(monkeypatch, idle=999, busy=True)
+    assert c.collect_sample(1)["is_idle"] == 0
+    c = _app(monkeypatch, name="loginwindow", idle=999, busy=True)  # schermo bloccato: idle comunque
+    assert c.collect_sample(1)["is_idle"] == 1
+
+
+def test_av_busy_real_call_returns_bool():
+    import collect
+    assert collect.av_busy() in (True, False)  # mai eccezioni, anche senza CoreAudio

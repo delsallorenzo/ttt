@@ -11,6 +11,9 @@ import urllib.request
 
 from collect import WEIGHT_SECS
 from match import apply_rules
+from match import page_name
+from overrides import (ITEM_FIELD, doc_name, load_overrides, override_for, overrides_path_for,
+                       write_overrides)
 
 DB_DEFAULT = os.path.expanduser("~/.usage/usage.db")
 HOME = os.path.expanduser("~")
@@ -147,30 +150,74 @@ def view_range(view, now, offset=0):
     return frm, (now if offset == 0 else frm + 86399)
 
 
-def summarize_range(db, frm, to, ctx, prj, project=None, unmapped_only=False):
+def period_dates(view, now, offset=0):
+    """Limiti interi del periodo come date locali: giorno, lun..dom, 1..fine mese."""
+    import datetime as dt
+    first = dt.date.fromtimestamp(view_range(view, now, offset)[0])
+    if view == "weekly":
+        last = first + dt.timedelta(days=6)
+    elif view == "monthly":
+        last = (first.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+    else:
+        last = first
+    return first.isoformat(), last.isoformat()
+
+
+IGNORED = "ignored"  # container riservato: il suo tempo non conta
+
+
+def _date(ts):
+    return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+
+def summarize_range(db, frm, to, ctx, prj, project=None, unmapped_only=False,
+                    overrides=None):
     """Aggregati via SQL (GROUP BY sulle combo distinte): veloce anche su 1M righe.
     project = filtra su un container (report --container).
-    unmapped_only = solo righe che finiscono in 'other' (report unmapped)."""
+    unmapped_only = solo righe che finiscono in 'other' (report unmapped).
+    overrides = eccezioni per periodo: vincono su ogni regola."""
+    lo, hi = _date(frm), _date(to)
+    ovs = [o for o in overrides or () if o["from"] <= hi and o["to"] >= lo]
+    # il giorno serve solo se ci sono eccezioni nel range: altrimenti query di sempre
+    day = "date(ts,'unixepoch','localtime')" if ovs else "NULL"
     con = sqlite3.connect(os.path.expanduser(db))
     try:
         combos = con.execute(
-            "SELECT kind, domain, finder_path, app_name, title, is_idle, profile, COUNT(*)"
+            f"SELECT kind, domain, finder_path, app_name, title, is_idle, profile, {day}, COUNT(*)"
             " FROM samples WHERE ts>=? AND ts<=?"
-            " GROUP BY kind, domain, finder_path, app_name, title, is_idle, profile",
+            f" GROUP BY kind, domain, finder_path, app_name, title, is_idle, profile, {day}",
             (int(frm), int(to))).fetchall()
     finally:
         con.close()
     total, n = 0, 0
-    sites, apps, paths, pc, cc = {}, {}, {}, {}, {}
-    for kind, domain, path, app, title, idle, profile, count in combos:
+    sites, apps, paths, pc, cc, items = {}, {}, {}, {}, {}, {}
+    for kind, domain, path, app, title, idle, profile, d, count in combos:
         if idle:
             continue
         secs = count * WEIGHT_SECS
-        p, c = apply_rules({"domain": domain, "finder_path": path,
-                            "app_name": app, "title": title, "profile": profile}, ctx, prj)
+        sample = {"domain": domain, "finder_path": path,
+                  "app_name": app, "title": title, "profile": profile}
+        p, c = apply_rules(sample, ctx, prj)
+        o = override_for(sample, d, ovs)
+        if o:
+            p = o
+        dn = doc_name(app, title) if kind == "app" and app else ""
+        pn = page_name(domain, title, profile) if kind == "browser" and domain else ""
+        item = ("page", pn, domain) if pn else \
+            ("site", domain, domain) if kind == "browser" and domain else \
+            ("path", path, "") if kind == "finder" and path else \
+            ("doc", dn, app) if dn else ("app", app, app) if app else None
+        if item and not (project is not None and p != project) \
+                and not (unmapped_only and p != "other"):
+            key = item[:2] + (p, item[2])
+            secs0, ov0 = items.get(key, (0, False))
+            items[key] = (secs0 + secs, ov0 or bool(o))
         if project is not None and p != project:
             continue
         if unmapped_only and p != "other":
+            continue
+        if p == IGNORED:  # ignorato: visibile come container, mai nei totali
+            pc[p] = pc.get(p, 0) + secs
             continue
         total += secs
         n += count
@@ -193,7 +240,13 @@ def summarize_range(db, frm, to, ctx, prj, project=None, unmapped_only=False):
         "sites": keep(sites), "apps": keep(apps), "paths": keep(paths),
         "containers": sorted(pc.items(), key=lambda kv: -kv[1]),
         "contexts": sorted(cc.items(), key=lambda kv: -kv[1]),
+        "items": [k[:3] + v + k[3:] for k, v in sorted(items.items(), key=lambda kv: -kv[1][0])
+                  if v[0] >= 30],
     }
+
+
+def _ovs(cpath=None):
+    return load_overrides(overrides_path_for(cpath or containers_path()))
 
 
 def view_label(view, frm, to, now, offset=0):
@@ -206,7 +259,7 @@ def view_label(view, frm, to, now, offset=0):
     if view == "monthly":
         return time.strftime("%B", time.localtime(frm))
     day = time.strftime("%a %b %d", time.localtime(min(to, now)))
-    return f"{'today' if offset == 0 else 'day'} · {day}"
+    return f"Today · {day}" if offset == 0 else day
 
 
 def live_parts(db, view, now, offset=0):
@@ -217,13 +270,130 @@ def live_parts(db, view, now, offset=0):
     frm, to = view_range(view, now, offset)
     ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
     prj = load_simple_yaml(os.path.join(BASE, "containers.yaml"))
-    s = summarize_range(db, int(frm), int(to), ctx, prj)
+    s = summarize_range(db, int(frm), int(to), ctx, prj, overrides=_ovs())
     if not s["n"]:
         label = view_label(view if view != "live" else "daily", frm, to, now, offset)
         return None, f"‹ {label} ›: no samples"
     topline = view_label(view if view != "live" else "daily", frm, to, now,
                          offset)
     return (topline, s), ""
+
+
+def summary_json(db, view, now, offset=0):
+    """Dati di un periodo per la finestra Swift."""
+    db = os.path.expanduser(db)
+    if not os.path.exists(db):
+        return {"error": "DB empty: daemon hasn't written yet"}
+    frm, to = view_range(view, now, offset)
+    ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
+    prj = load_simple_yaml(containers_path())
+    s = summarize_range(db, int(frm), int(to), ctx, prj, overrides=_ovs())
+    pc = dict(s["containers"])
+    # ordine stabile = ordine del file: i numeri delle scorciatoie non cambiano da soli
+    names = [n for n in prj if n not in ("other", IGNORED)] + ["other", IGNORED]
+    groups = container_groups(prj)
+    a, b = period_dates(view, now, offset)
+    return {"label": view_label(view, frm, to, now, offset), "from": a, "to": b,
+            "total": s["total"],
+            "containers": [{"name": k, "secs": pc.get(k, 0), "group": groups.get(k, "")} for k in names],
+            "items": [{"kind": k, "value": v, "container": c, "secs": secs, "override": o, "app": a}
+                      for k, v, c, secs, o, a in s["items"]]}
+
+
+def bucket_totals(db, frm, to, prj, overrides, by="day"):
+    """{giorno 'YYYY-MM-DD' o ora 'HH': {container: secs}}; eccezioni e regole applicate."""
+    day = "date(ts,'unixepoch','localtime')"
+    b = "strftime('%H',ts,'unixepoch','localtime')" if by == "hour" else day
+    con = sqlite3.connect(os.path.expanduser(db))
+    try:
+        rows = con.execute(
+            f"SELECT {b}, {day}, kind, domain, finder_path, app_name, title, profile, COUNT(*)"
+            " FROM samples WHERE ts>=? AND ts<=? AND is_idle=0"
+            f" GROUP BY {b}, {day}, kind, domain, finder_path, app_name, title, profile",
+            (int(frm), int(to))).fetchall()
+    finally:
+        con.close()
+    out = {}
+    for bk, d, _kind, domain, path, app, title, profile, count in rows:
+        sample = {"domain": domain, "finder_path": path, "app_name": app,
+                  "title": title, "profile": profile}
+        p = override_for(sample, d, overrides) or apply_rules(sample, {}, prj)[0]
+        cs = out.setdefault(bk, {})
+        cs[p] = cs.get(p, 0) + count * WEIGHT_SECS
+    return out
+
+
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+ACTIVE_DAY_SECS = 1800
+
+
+def _split(cs):
+    """(assegnato a un container, other), senza ignored."""
+    other = cs.get("other", 0)
+    return sum(v for k, v in cs.items() if k not in ("other", IGNORED)), other
+
+
+def stats_json(db, view, now, offset=0):
+    """Statistiche del periodo per la vista Stats (ignored escluso ovunque)."""
+    import datetime as dt
+    db = os.path.expanduser(db)
+    if not os.path.exists(db):
+        return {"error": "DB empty: daemon hasn't written yet"}
+    frm, to = view_range(view, now, offset)
+    prj, ovs = load_simple_yaml(containers_path()), _ovs()
+    days = bucket_totals(db, frm, to, prj, ovs, "day")
+    daytot = {d: sum(_split(cs)) for d, cs in days.items()}
+    active = {d: v for d, v in daytot.items() if v >= ACTIVE_DAY_SECS}
+    byc = {}
+    for cs in days.values():
+        for k, v in cs.items():
+            if k != IGNORED:
+                byc[k] = byc.get(k, 0) + v
+    if view == "daily":
+        hours = bucket_totals(db, frm, to, prj, ovs, "hour")
+        bars = [dict(zip(("assigned", "other"), _split(hours.get(f"{h:02d}", {}))),
+                     label=f"{h:02d}") for h in range(24)]
+    else:
+        a, b = (dt.date.fromisoformat(x) for x in period_dates(view, now, offset))
+        bars = []
+        while a <= b:
+            label = f"{WEEKDAYS[a.weekday()]} {a.day}" if view == "weekly" else str(a.day)
+            bars.append(dict(zip(("assigned", "other"), _split(days.get(a.isoformat(), {}))),
+                             label=label))
+            a += dt.timedelta(days=1)
+    bars = [{"label": x["label"], "assigned": x["assigned"], "other": x["other"]} for x in bars]
+    wk = {}
+    for d, v in active.items():
+        wk.setdefault(dt.date.fromisoformat(d).weekday(), []).append(v)
+    items = summarize_range(db, int(frm), int(to), {}, prj, overrides=ovs)["items"]
+    top = {}
+    for kind, value, c, secs, _o, app in items:
+        if c != IGNORED:
+            # file e pagine raggruppati sotto la loro app o sito
+            k = ("app", app) if kind == "doc" else ("site", app) if kind == "page" else (kind, value)
+            top[k] = top.get(k, 0) + secs
+    return {
+        "total": sum(daytot.values()), "active_days": len(active),
+        "avg_active_day": sum(active.values()) // len(active) if active else 0,
+        "bars": bars,
+        "by_container": [{"name": k, "secs": v}
+                         for k, v in sorted(byc.items(), key=lambda kv: -kv[1]) if v > 0],
+        "by_weekday": [{"day": WEEKDAYS[i], "avg": sum(wk[i]) // len(wk[i]) if i in wk else 0}
+                       for i in range(7)],
+        "top": [{"kind": k, "value": v, "secs": secs}
+                for (k, v), secs in sorted(top.items(), key=lambda kv: -kv[1])[:15]],
+    }
+
+
+def heatmap_json(db, now):
+    """Tempo per giorno negli ultimi 365 giorni (solo giorni con tempo), ignored escluso."""
+    db = os.path.expanduser(db)
+    if not os.path.exists(db):
+        return {"error": "DB empty: daemon hasn't written yet"}
+    frm = view_range("daily", now, -364)[0]
+    days = bucket_totals(db, frm, now, load_simple_yaml(containers_path()), _ovs(), "day")
+    return {"days": [{"date": d, "secs": sum(_split(cs))} for d, cs in sorted(days.items())
+                     if sum(_split(cs)) > 0]}
 
 
 PERIODS = ["daily", "weekly", "monthly"]
@@ -247,7 +417,7 @@ def containers_path():
     return os.path.join(BASE, "containers.yaml")
 
 
-RULE_TYPES = ("domain", "path", "app", "title_contains", "profile")
+RULE_TYPES = ("domain", "path", "app", "title_contains", "profile", "file")
 FLAG2TYPE = {"--domain": "domain", "--path": "path",
              "--app": "app", "--title": "title_contains", "--profile": "profile"}
 
@@ -296,6 +466,39 @@ def containers_add(path, name, rules):
     return f"{name} now has {n} rule{'s' if n != 1 else ''}"
 
 
+def container_groups(prj):
+    """{container: capogruppo}. Un raggruppamento e' una regola `group` nel figlio (un livello)."""
+    return {n: r["value"] for n, rs in prj.items() for r in rs if r.get("type") == "group"}
+
+
+def _set_group(current, child, parent):
+    current[child] = [r for r in current[child] if r.get("type") != "group"]
+    if parent:
+        current[child].append({"type": "group", "value": parent})
+
+
+def containers_group(path, child, parent):
+    """Mette `child` (e i suoi) nel raggruppamento di `parent`; parent vuoto = toglie."""
+    current = load_simple_yaml(path)
+    for n in (child, parent) if parent else (child,):
+        if n in ("other", IGNORED):
+            return f"can't group '{n}'"
+        if n not in current:
+            return f"no container '{n}'"
+    groups = container_groups(current)
+    if parent:
+        parent = groups.get(parent, parent)  # un solo livello: si va sotto il capogruppo
+        if parent == child:
+            return f"can't group '{child}' under itself"
+    _backup_containers(path)
+    for n, g in groups.items():
+        if g == child and parent:
+            _set_group(current, n, parent)  # i suoi vengono con lui
+    _set_group(current, child, parent)
+    _write_containers(path, current)
+    return f"{child} is now grouped under {parent}" if parent else f"{child} is no longer grouped"
+
+
 def containers_rm(path, name):
     """Cancella un container intero. Ritorna un messaggio."""
     path = path or containers_path()
@@ -303,33 +506,92 @@ def containers_rm(path, name):
     if name not in current:
         return f"no container '{name}'"
     del current[name]
+    for n in current:  # i suoi escono dal raggruppamento
+        current[n] = [r for r in current[n] if r != {"type": "group", "value": name}]
     _write_containers(path, current)
     return f"removed container '{name}'"
 
 
-ITEM2RULE = {"site": "domain", "app": "app", "path": "path"}
+ITEM2RULE = {"site": "domain", "app": "app", "path": "path", "doc": "title_contains",
+             "page": "title_contains"}
 
 
-def move_item(cpath, kind, key, container):
-    """Sposta una voce: regola esatta nel target, tolta (identica) dagli altri."""
+def _bad_value(v):
+    return not v or any(c in v for c in ",{}[]\n")
+
+
+def _bad_name(n):
+    return not n or any(c in n for c in ":,{}[]\n")
+
+
+def _drop_overrides(cpath, kind, value):
+    """Toglie le eccezioni di una voce: 'sempre' deve vedersi anche in quei giorni."""
+    opath = overrides_path_for(cpath)
+    ovs = load_overrides(opath)
+    keep = [o for o in ovs
+            if not (o["kind"] == kind and o["value"].lower() == value.lower())]
+    if len(keep) != len(ovs):
+        write_overrides(opath, keep)
+
+
+def move_item(cpath, kind, key, container, scope=""):
+    """'Sempre': regola esatta nel target, tolta dagli altri; su 'other' la regola
+    viene solo tolta. Le eccezioni della voce spariscono.
+    scope = app o sito di un file/pagina: la regola diventa `file` (vince sulle piu' ampie)."""
     name = (container or "").strip()
-    if name == "other":
-        return "'other' is where unmapped time goes: pick a real container"
     t = ITEM2RULE.get(kind)
     if not t:
         return f"can't move a {kind}"
-    v = os.path.expanduser(key) if t == "path" else key
-    _backup_containers(cpath)
-    msg = containers_add(cpath, name, [(t, v)])
-    if "now has" not in msg:
-        return msg
-    rule = {"type": t, "value": v.strip()}
-    current = load_simple_yaml(cpath)
-    for n in current:
-        if n != name:
+    v = item_v = (os.path.expanduser(key) if t == "path" else key).strip()
+    if kind in ("doc", "page") and scope.strip():
+        t, v = "file", f"{scope.strip()} :: {v}"
+    rule = {"type": t, "value": v}
+    if name == "other":
+        if _bad_value(v):
+            return f"unsupported value '{v}': avoid ,{{}}[] and newlines"
+        _backup_containers(cpath)
+        current = load_simple_yaml(cpath)
+        for n in current:
             current[n] = [r for r in current[n] if r != rule]
-    _write_containers(cpath, current)
-    return f"moved {key} to '{name}'"
+        # regola esatta in 'other': batte le regole piu' ampie (app, sottostringhe) che la tenevano
+        current.setdefault("other", []).append(rule)
+        _write_containers(cpath, current)
+        msg = f"{key.strip()} now always goes to other"
+    else:
+        _backup_containers(cpath)
+        msg = containers_add(cpath, name, [(t, v)])
+        if "now has" not in msg:
+            return msg
+        current = load_simple_yaml(cpath)
+        for n in current:
+            if n != name:
+                current[n] = [r for r in current[n] if r != rule]
+        _write_containers(cpath, current)
+        msg = f"moved {key} to '{name}'"
+    _drop_overrides(cpath, kind, item_v)
+    # shortcut: una regola profilo Dia vince comunque su questa; serve leggere i campioni per avvisare
+    return msg
+
+
+def move_period(cpath, kind, key, container, frm, to):
+    """'Solo questo periodo': eccezione voce -> container fra frm e to (incluse)."""
+    name = (container or "").strip()
+    if kind not in ITEM_FIELD:
+        return f"can't move a {kind}: kind must be site, app or path"
+    v = (os.path.expanduser(key) if kind == "path" else key or "").strip()
+    if _bad_value(v):
+        return f"unsupported value '{v}': avoid ,{{}}[] and newlines"
+    if _bad_name(name):
+        return f"invalid container name '{name}'"
+    if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", frm or "")
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", to or "") and frm <= to):
+        return "dates must be YYYY-MM-DD with from <= to"
+    _backup_containers(cpath)
+    opath = overrides_path_for(cpath)
+    write_overrides(opath, load_overrides(opath) + [
+        {"from": frm, "to": to, "kind": kind, "value": v, "container": name}])
+    span = frm if frm == to else f"{frm}..{to}"
+    return f"moved {key} to '{name}' for {span}"
 
 
 def containers_cmd(args, path=None):
@@ -344,6 +606,21 @@ def containers_cmd(args, path=None):
         if not args:
             return "usage: containers rm NAME"
         return containers_rm(path, args[0])
+    if sub in ("group", "ungroup"):
+        if len(args) < (2 if sub == "group" else 1):
+            return "usage: containers group CHILD PARENT | containers ungroup CHILD"
+        return containers_group(path or containers_path(), args[0], args[1] if sub == "group" else "")
+    if sub == "new":
+        path = path or containers_path()
+        name = (args[0] if args else "").strip()
+        if _bad_name(name) or name in ("other", IGNORED):
+            return f"invalid container name '{name}'"
+        current = load_simple_yaml(path)
+        if name in current:
+            return f"container '{name}' already exists"
+        _backup_containers(path)
+        _write_containers(path, dict(current, **{name: []}))
+        return f"created container '{name}'"
     if sub == "add":
         if not args:
             return "usage: containers add NAME --domain D [--path P] [--app A] [--title T] [--profile P]"
@@ -356,7 +633,7 @@ def containers_cmd(args, path=None):
             else:
                 return "usage: containers add NAME --domain D [--path P] [--app A] [--title T] [--profile P]"
         return containers_add(path, name, rules)
-    return "usage: containers [ls|add NAME ...|rm NAME]"
+    return "usage: containers [ls|new NAME|add NAME ...|rm NAME]"
 
 
 SETTINGS_KEYS = ("provider", "model", "api_key", "api_base")
@@ -681,6 +958,8 @@ Gestisci i container (categorie) con UN'azione per turno, in un blocco ```action
 {"tool": "show_unmapped", "days": 7}
 {"tool": "query_time", "container": "...", "days": 7}
 {"tool": "move", "items": [1, 3], "container": "..."}   (numeri dell'ultimo show_unmapped, oppure "items": "all")
+   aggiungi "only": "period" per spostarli SOLO nel periodo che l'utente sta guardando, senza regola
+   (es. "sposta telegram in personal solo oggi"); senza "only" e' una regola permanente
 {"tool": "add_rules", "container": "...", "rules": [{"type": "domain|path|app|title_contains|profile", "value": "..."}]}
 {"tool": "remove_rule", "container": "...", "type": "...", "value": "..."}
 {"tool": "remove_container", "name": "..."}
@@ -717,19 +996,24 @@ def _backup_containers(path):
         return
     d = history_dir()
     os.makedirs(d, exist_ok=True)
-    ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    now = time.time()  # microsecondi: due mosse nello stesso secondo = due backup
+    ts = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1e6) % 1000000:06d}"
     shutil.copy(path, os.path.join(d, f"containers-{ts}.yaml"))
-    files = sorted(f for f in os.listdir(d)
-                   if f.startswith("containers-") and f.endswith(".yaml"))
-    for f in files[:-20]:
-        try:
-            os.remove(os.path.join(d, f))
-        except OSError:
-            pass
+    # la coppia: senza overrides.yaml si salva vuoto, cosi' undo toglie anche la prima eccezione
+    write_overrides(os.path.join(d, f"overrides-{ts}.yaml"),
+                    load_overrides(overrides_path_for(path)))
+    for prefix in ("containers-", "overrides-"):
+        files = sorted(f for f in os.listdir(d)
+                       if f.startswith(prefix) and f.endswith(".yaml"))
+        for f in files[:-20]:
+            try:
+                os.remove(os.path.join(d, f))
+            except OSError:
+                pass
 
 
 def containers_undo(path=None):
-    """Ripristina l'ultimo backup."""
+    """Ripristina l'ultimo backup e lo consuma (undo a piu' livelli)."""
     path = path or containers_path()
     try:
         files = sorted(f for f in os.listdir(history_dir())
@@ -740,6 +1024,11 @@ def containers_undo(path=None):
         return "nothing to undo"
     latest = os.path.join(history_dir(), files[-1])
     shutil.copy(latest, path)
+    ov = os.path.join(history_dir(), "overrides-" + files[-1][len("containers-"):])
+    if os.path.exists(ov):  # backup vecchi: solo containers
+        shutil.copy(ov, overrides_path_for(path))
+        os.remove(ov)
+    os.remove(latest)  # usato: il prossimo undo torna ancora indietro di un passo
     n = len(load_simple_yaml(path))
     return f"restored {files[-1]} ({n} containers)"
 
@@ -784,7 +1073,8 @@ def chat_exec(action, ctx):
             known = ", ".join(prj) or "none"
             return f"no container '{name}'. Existing: {known}"
         ctx_rules = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
-        s = summarize_range(db, now - 30 * 86400, now, ctx_rules, prj, project=name)
+        s = summarize_range(db, now - 30 * 86400, now, ctx_rules, prj, project=name,
+                            overrides=_ovs(cpath))
         lines = [f"{name}: last 30d {fmt_dur(s['total'])} ({s['n']} samples)"]
         return "\n".join(lines + [f"  - {r.get('type')}: {r.get('value')}"
                                      for r in prj[name]])
@@ -792,7 +1082,7 @@ def chat_exec(action, ctx):
         d = int(action.get("days") or days)
         ctx_rules = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
         u = summarize_range(db, int(dfrm) - (d - 1) * 86400, now,
-                            ctx_rules, prj, unmapped_only=True)
+                            ctx_rules, prj, unmapped_only=True, overrides=_ovs(cpath))
         items = ([("site", k, v) for k, v in u["sites"][:15]]
                  + [("app", k, v) for k, v in u["apps"][:10]]
                  + [("path", k, v) for k, v in u["paths"][:10]])[:30]
@@ -809,7 +1099,7 @@ def chat_exec(action, ctx):
         s = summarize_range(db, int(dfrm) - (d - 1) * 86400, now,
                             ctx_rules, prj,
                             project=name if name and name != "other" else None,
-                            unmapped_only=(name == "other"))
+                            unmapped_only=(name == "other"), overrides=_ovs(cpath))
         return f"{name or 'total'} last {d}d: {fmt_dur(s['total'])} ({s['n']} samples)"
     if tool == "add_rules":
         name = action.get("container", "")
@@ -832,6 +1122,14 @@ def chat_exec(action, ctx):
             if not idx or any(i < 1 or i > len(items) for i in idx):
                 return f"item out of range: pick 1-{len(items)}"
             picked = [items[i - 1] for i in idx]
+        if action.get("only") == "period":
+            today = time.strftime("%Y-%m-%d")
+            pfrm, pto = ctx.get("period") or (today, today)
+            span = pfrm if pfrm == pto else f"{pfrm}..{pto}"
+            lines = [f"  {t} {k} ({fmt_dur(s)})" for t, k, s in picked]
+            if not confirm(f"move to '{name}' only {span}:\n" + "\n".join(lines)):
+                return cancelled
+            return "\n".join(move_period(cpath, t, k, name, pfrm, pto) for t, k, _ in picked)
         kinds = {"site": "domain", "app": "app", "path": "path"}
         pairs = [(kinds[t], os.path.expanduser(k) if t == "path" else k) for t, k, _ in picked]
         lines = [f"  {kinds[t]} {k} ({fmt_dur(s)})" for t, k, s in picked]
@@ -869,6 +1167,10 @@ def chat_exec(action, ctx):
             target = new if n in (old, new) else n
             renamed.setdefault(target, [])
             renamed[target] += [r for r in rs if r not in renamed[target]]
+        for n in renamed:  # i raggruppamenti seguono il nuovo nome; mai dentro se stesso
+            renamed[n] = [{"type": "group", "value": new} if r == {"type": "group", "value": old} else r
+                          for r in renamed[n]]
+            renamed[n] = [r for r in renamed[n] if r != {"type": "group", "value": n}]
         _write_containers(cpath, renamed)
         return f"renamed '{old}' to '{new}' ({len(renamed[new])} rules)"
     if tool == "undo":
@@ -916,7 +1218,7 @@ def nav_items(s):
 
 def new_state():
     return {"focus": "date", "col": 0, "row": 0, "input": "",
-            "menu": None, "prompt": None, "chat": []}
+            "menu": None, "prompt": None, "chat": [], "view": "daily"}
 
 
 def _clamp(st, cols):
@@ -936,7 +1238,9 @@ def selected_item(st, cols):
 def _ask_confirm(st, effect):
     if effect[0] == "move":
         _k, key, secs = effect[1]
-        text = f"move {fmt_dur(secs)} {key} → {effect[2]}?"
+        word = {"weekly": "week", "monthly": "month"}.get(st.get("view"), "day")
+        text = (f"move {fmt_dur(secs)} {key} → {effect[2]}?  "
+                f"[g] only this {word} · [s] always · [N] no")
     else:
         text = f"rename {effect[1]} → {effect[2]}?"
     st["prompt"] = {"kind": "confirm", "text": text, "effect": effect}
@@ -949,12 +1253,18 @@ def handle_key(st, key, cols, containers):
     p = st["prompt"]
     if p and p["kind"] == "confirm":
         yes = key in ("s", "S", "y", "Y")
+        move = p["effect"][0] == "move"
+        if move and key in ("g", "G"):
+            st["prompt"] = None
+            return p["effect"] + ("period",)
         if not yes and key not in ("n", "N", "esc", "enter"):
             return None  # default N, ma solo su tasti espliciti
         st["prompt"] = None
         if p["effect"] == ("answer",):
             return ("answer", yes)
-        return p["effect"] if yes else None
+        if not yes:
+            return None
+        return p["effect"] + ("always",) if move else p["effect"]
     if p and p["kind"] == "name":
         if key == "esc":
             st["prompt"] = None
@@ -1006,8 +1316,8 @@ def handle_key(st, key, cols, containers):
             st["prompt"] = {"kind": "name", "text": f"rename {item[1]} to:",
                             "buf": "", "then": ("rename", item[1])}
         else:
-            st["menu"] = {"options": [c for c in containers if c != "other"]
-                          + [NEW_CONTAINER], "sel": 0, "item": item}
+            st["menu"] = {"options": [c for c in containers if c not in ("other", IGNORED)]
+                          + ["other", IGNORED, NEW_CONTAINER], "sel": 0, "item": item}
         return None
     if st["focus"] == "date":
         if key in ("left", "right"):
@@ -1046,16 +1356,17 @@ def period_total(db, view, now, offset=0):
     frm, to = view_range(view, now, offset)
     label = view_label(view if view != "live" else "daily", frm, to, now,
                        offset)
-    rows = rows_in(os.path.expanduser(db), int(frm), int(to))
-    n = sum(1 for r in rows if not r[7])
-    return label, fmt_dur(n * WEIGHT_SECS), n
+    ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
+    s = summarize_range(os.path.expanduser(db), int(frm), int(to), ctx,
+                        load_simple_yaml(containers_path()), overrides=_ovs())
+    return label, fmt_dur(s["total"]), s["n"]
 
 
 def footer_line(db, view, now, offset=0):
     """Due righe: totale+tab sopra, legenda comandi sotto."""
     label, total, n = period_total(db, view, now, offset)
     tabs = " ".join(f"[{v}]" if v == view else v for v in PERIODS)
-    return (f"ttt · {label}: active total {total} ({n} samples) · {tabs}"
+    return (f"TTT · {label}: active total {total} ({n} samples) · {tabs}"
             f"\n[tab] view · [←→] move · [/] cmds · [q] quit")
 
 
@@ -1148,7 +1459,7 @@ def palette_action(cmd):
 
 
 def help_text():
-    return """ttt — Terminal Time Tracker
+    return """TTT — The Time Tracker
 
 usage: ttt [command] [options]
 
@@ -1157,9 +1468,17 @@ usage: ttt [command] [options]
     --container NAME   only one container (e.g. ttt daily --container work)
   unmapped [--days N]  where 'other' time goes (default: today)
   containers         list containers and rule counts
+  containers new NAME  create an empty container
+  containers group CHILD PARENT | ungroup CHILD   group containers together
   containers add NAME --domain D [--path P] [--app A] [--title T] [--profile P]
   containers rm NAME delete a container
   containers undo    restore containers.yaml before the last change
+  move site|app|path VALUE CONTAINER --from D --to D   only in those days
+  move site|app|path VALUE CONTAINER --always          as a rule (other = remove rule)
+  undo               undo the last move/rule change
+  daily|weekly|monthly --json [--offset N]   data for the macOS window
+  daily|weekly|monthly --stats --json [--offset N]   stats for the macOS window
+  heatmap --json     time per day, last 365 days
   settings           AI setup for the chat: provider, model, API key
   settings set K V   non-interactive (provider|model|api_key|api_base)
   tail               last 20 samples
@@ -1324,13 +1643,14 @@ def run_live(db=None):
             size = shutil.get_terminal_size()
             if now - last_load >= WEIGHT_SECS:
                 parts, msg = live_parts(db, view, int(now), offset)
+                foot = footer_line(db, view, int(now), offset)  # una volta per caricamento, non per tasto
                 last_load, dirty = now, True
             if dirty or (size.columns, size.lines) != last_size:
                 if parts is None:
                     frame = f"{msg}\n\n{APP_LEGEND}"
                 else:
                     frame = render_app(parts, st, size.columns, size.lines,
-                                       footer_line(db, view, int(now), offset))
+                                       foot)
                 _paint(sys.stdout, frame)
                 last_size, dirty = (size.columns, size.lines), False
             key = read_key(keys)
@@ -1339,6 +1659,9 @@ def run_live(db=None):
             dirty = True
             cols = nav_items(parts[1]) if parts else [[], []]
             names = list(load_simple_yaml(containers_path()))
+            st["view"] = view
+            if worker:
+                worker.ctx["period"] = period_dates(view, now, offset)
             eff = handle_key(st, key, cols, names)
             if not eff:
                 continue
@@ -1364,7 +1687,11 @@ def run_live(db=None):
                     st["chat"].append("AI off: run ttt settings")
             elif what == "move":
                 kind, key_, _secs = eff[1]
-                st["chat"].append(move_item(containers_path(), kind, key_, eff[2]))
+                if eff[3] == "period":
+                    st["chat"].append(move_period(containers_path(), kind, key_, eff[2],
+                                                  *period_dates(view, now, offset)))
+                else:
+                    st["chat"].append(move_item(containers_path(), kind, key_, eff[2]))
                 last_load = 0
             elif what == "rename":
                 st["chat"].append(chat_exec(
@@ -1404,7 +1731,7 @@ def agent_cmd(label, action, runner=None, dest=None):
         with open(os.path.join(BASE, f"{label}.plist")) as f:
             text = f.read()
         text = (text.replace("__REPO__", BASE).replace("__PYTHON__", sys.executable)
-                .replace("__HOME__", os.path.expanduser("~")))
+                .replace("__HOME__", os.path.expanduser("~")).replace("__APP__", app_path()))
         os.makedirs(os.path.expanduser("~/.usage"), exist_ok=True)
         with open(dest, "w") as f:
             f.write(text)
@@ -1416,7 +1743,29 @@ def agent_cmd(label, action, runner=None, dest=None):
     return f"{AGENTS[label]} off"
 
 
+def app_path():
+    return "/Applications/The Time Tracker.app"
+
+
+def install_app():
+    """Crea/aggiorna The Time Tracker.app (finestra + menubar) dal binario `menubar` del repo."""
+    import sys
+    app = app_path()
+    contents = os.path.join(app, "Contents")
+    os.makedirs(os.path.join(contents, "MacOS"), exist_ok=True)
+    os.makedirs(os.path.join(contents, "Resources"), exist_ok=True)
+    shutil.copy(os.path.join(BASE, "menubar"), os.path.join(contents, "MacOS", "TTT"))
+    shutil.copy(os.path.join(BASE, "mac", "AppIcon.icns"), os.path.join(contents, "Resources"))
+    with open(os.path.join(BASE, "mac", "Info.plist")) as f:
+        info = f.read().replace("__REPO__", BASE).replace("__PYTHON__", sys.executable)
+    with open(os.path.join(contents, "Info.plist"), "w") as f:
+        f.write(info)
+    return app
+
+
 def menubar_cmd(action, runner=None, dest=None):
+    if action == "on":
+        install_app()  # la menubar e' l'app: stessa finestra da Launchpad/Dock
     return agent_cmd("com.usage.menubar", action, runner, dest)
 
 
@@ -1436,7 +1785,7 @@ def run_cli(argv, db=None):
         action = args[0] if args else ""
         if action not in ("on", "off"):
             return f"usage: ttt {cmd} on|off"
-        return agent_cmd(f"com.usage.{cmd}", action)
+        return menubar_cmd(action) if cmd == "menubar" else agent_cmd(f"com.usage.{cmd}", action)
 
     if cmd == "prune":
         if not os.path.exists(db):
@@ -1487,6 +1836,25 @@ def run_cli(argv, db=None):
     if cmd == "containers":
         return containers_cmd(args)
 
+    if cmd == "undo":
+        return containers_undo()
+
+    if cmd == "move":
+        usage = ("usage: ttt move site|app|path VALUE CONTAINER "
+                 "(--from YYYY-MM-DD --to YYYY-MM-DD | --always)")
+        pos = [a for a in args if not a.startswith("--")]
+        if len(pos) < 3:
+            return usage
+        kind, value, name = pos[:3]
+        scope = args[args.index("--in") + 1] if "--in" in args else ""
+        if "--always" in args:
+            return move_item(containers_path(), kind, value, name, scope)
+        if "--from" in args and "--to" in args:
+            return move_period(containers_path(), kind, value, name,
+                               args[args.index("--from") + 1], args[args.index("--to") + 1])
+        return usage
+
+
     if cmd == "settings":
         if args and args[0] == "set":
             if len(args) != 3:
@@ -1507,8 +1875,8 @@ def run_cli(argv, db=None):
         frm = int(dfrm) - (ndays - 1) * 86400
         ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
         prj = load_simple_yaml(os.path.join(BASE, "containers.yaml"))
-        full = summarize_range(db, frm, now, ctx, prj)
-        s = summarize_range(db, frm, now, ctx, prj, unmapped_only=True)
+        full = summarize_range(db, frm, now, ctx, prj, overrides=_ovs())
+        s = summarize_range(db, frm, now, ctx, prj, unmapped_only=True, overrides=_ovs())
         share = f", {100 * s['total'] // full['total']}% of total" if full["total"] else ""
         head = "other today" if ndays == 1 else f"other last {ndays} days"
         return "\n".join([
@@ -1518,13 +1886,23 @@ def run_cli(argv, db=None):
             _table("top unmapped paths", s["paths"][:10]),
         ])
 
+    if cmd == "heatmap":
+        return json.dumps(heatmap_json(db, time.time()))
+
+    if "--json" in args:
+        off = int(args[args.index("--offset") + 1]) if "--offset" in args else 0
+        view = cmd if cmd in PERIODS else "daily"
+        fn = stats_json if "--stats" in args else summary_json
+        return json.dumps(fn(db, view, time.time(), min(0, off)))
+
     # report daily/weekly/monthly
     frm, to, label = day_bounds(cmd if cmd in ("daily", "weekly", "monthly") else "daily")
     if not os.path.exists(db):
         return "DB empty: daemon hasn't written yet"
     ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
     prj = load_simple_yaml(os.path.join(BASE, "containers.yaml"))
-    s = summarize_range(db, int(frm), int(to), ctx, prj, project=proj_filter)
+    s = summarize_range(db, int(frm), int(to), ctx, prj, project=proj_filter,
+                        overrides=_ovs())
     sites, apps, paths = s["sites"][:10], s["apps"][:10], s["paths"][:10]
 
     head = f"usage {label}" + (f" [{proj_filter}]" if proj_filter else "")

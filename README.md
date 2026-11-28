@@ -1,27 +1,21 @@
-# ttt — Terminal Time Tracker
+# The Time Tracker (TTT)
 
-A local, private time tracker for macOS that lives in your terminal.
-A tiny background daemon samples the frontmost app every 5 seconds; `ttt` shows
-where your time went and lets you sort it into containers (clients, projects)
-with the arrow keys or by just asking the built-in AI chat.
+A local, private time tracker for macOS. A tiny background daemon samples the frontmost
+app every 5 seconds; a native window (and a terminal UI, `ttt`) shows where your time went
+and lets you sort it into containers — clients, projects — with a drag, a number key, or
+the built-in AI chat.
 
-```
-‹ today · Mon Nov 16 ›
-sites                                   apps
-  ▸ 25m  client-a.com                     45m  Terminal
-    16m  meet.google.com                  39m  Figma
-finder                                  containers
-     9m  …o/projects/client-a/          5h26m  other
-     3m  ~/Downloads/invoices/          1h10m  work
+![Columns: containers, sites, apps and folders for the week](assets/columns.png)
 
-ai: work today: 1h10m.
-› move everything in other from slack to work█
-ttt · today · Mon Nov 16: active total 5h26m · [daily] weekly monthly
-↑↓←→ select · enter actions · tab period · esc back · ctrl-c quit
-```
+![Stats: totals, share per container, weekdays, top items and a 12-month heatmap](assets/stats.png)
+
+<sub>Screenshots use made-up data (`python3 demo.py DIR`).</sub>
 
 - **Local only.** Raw samples go to SQLite in `~/.usage/usage.db`. Nothing leaves your
   machine unless you use the AI chat (see Privacy).
+- **Idle aware.** No mouse/keyboard for 2 minutes (or a locked screen) stops the clock,
+  unless the mic or a camera is in use (calls, video): then it keeps counting.
+  Change the threshold with `USAGE_IDLE_SECS` in the tracker's LaunchAgent.
 - **Retroactive rules.** Samples are stored raw; containers are computed when you read.
   Add a rule today and last month is re-sorted too. No migrations of your data, ever.
 - **Python stdlib only.** No dependencies.
@@ -48,18 +42,20 @@ your browser). Grant it, or URLs, folders and window titles stay empty.
 Optional:
 
 ```sh
+ttt menubar on    # installs /Applications/The Time Tracker.app and starts it with the session
 ttt settings      # AI provider (Anthropic, OpenAI, OpenRouter), model, API key
-ttt menubar on    # today's total in the menu bar (Swift helper: swiftc menu.swift -o menubar)
 ```
 
-## Using the app
+To rebuild the app after changing `mac/*.swift`: `swiftc -O mac/*.swift -o menubar && ttt menubar on`.
+
+## The terminal UI
 
 Run `ttt` with no arguments.
 
 | key | does |
 |---|---|
 | `↑ ↓ ← →` | move the selection; on the date row `← →` move in time |
-| `enter` on a site / app / folder | move it to a container (existing or new), with a preview and `s/N` confirm |
+| `enter` on a site / app / folder | move it to a container (existing, new or `other`): `g` only this day/week/month, `s` always (rule), `N` cancel |
 | `enter` on a container | rename it |
 | type + `enter` | talk to the AI chat, e.g. *"what's in other?"*, *"move 1 and 3 to client-a"*, *"undo"* |
 | `/command` + `enter` | run a command inside the app, e.g. `/unmapped`, `/doctor` |
@@ -67,7 +63,39 @@ Run `ttt` with no arguments.
 | `esc` | close menu / clear input / back to today |
 | `ctrl-c` or `/quit` | quit |
 
-Every change is confirmed first and backed up; `ttt containers undo` restores the previous file.
+Every change is confirmed first and backed up; `ttt undo` steps back one change at a time.
+
+## The window
+
+The Time Tracker lives in the menu bar: click the total to open the window (it shows up in
+the Dock while the window is open), or open it from Applications. Right-click the total to
+choose what the menu bar shows (total and/or any container), open the terminal UI, or quit.
+
+**Columns**: Containers | Sites | Apps | Folders, each with its total. Click a container
+(or select it with the arrows) to see only its items; "All" clears the filter.
+
+- Apps with several documents (After Effects projects, Figma files, Photoshop images…) and
+  figma.com in the browser open into groups, one row per file; collapse them with a click or
+  all at once with the button in the toolbar. Items under 2 minutes sit in a collapsed group.
+- A 📌 next to the container means the item goes there by a rule (always); without the pin it
+  was moved only for the period you're looking at.
+- Drag a container onto another to group them (one level); drag it onto "All" to ungroup.
+
+| key | does |
+|---|---|
+| `↑ ↓ ← →` | select |
+| `1`–`9` | move the item to container N **only for the day/week/month you're looking at** |
+| `⇧1`–`⇧9` | move it always (a rule; history included) |
+| `0` / `⇧0` | back to `other` (only this period / remove the rule) |
+| `⌫` / `⇧⌫` | ignore it (only this period / always) |
+| `enter` | open a group, filter by a container |
+| `⌘Z` | undo the window's last move |
+
+Dragging works too (hold ⇧ while dropping = always). Time in `ignored` is never counted.
+
+**Stats**: total, average per active day (≥ 30 min), bars per hour/day, share per
+container, average per weekday, top items and a GitHub-style heatmap of the last 12
+months (click a day to open it). After updating, run `ttt menubar off && ttt menubar on` once.
 
 ## Containers and rules
 
@@ -81,9 +109,12 @@ Containers live in `containers.yaml` next to the code (git-ignored, see
 | `app` | app name contains | `Figma` |
 | `title_contains` | window title contains | `client-a` |
 | `profile` | Dia profile, exact name; wins over every other rule | `Client A` |
+| `file` | one document of one app or site (written by "always" moves of files) | `figma.com :: Brand` |
+| `group` | puts this container in another one's group (not a match rule) | `client-a` |
 
-Matching is case-insensitive. When several rules match, a profile rule wins, then
-the longest value. Unmatched time goes to `other`.
+Matching is case-insensitive. When several rules match, a profile rule wins, then a
+`file` rule, then the longest value. Unmatched time goes to `other`; "always other"
+writes the item into an `other:` section so broader rules can't pull it back.
 
 Only Finder reports a folder path. For other apps, a `title_contains` rule on the
 project name usually catches the documents you have open.
@@ -94,7 +125,14 @@ project name usually catches the documents you have open.
 ttt                     the app
 ttt daily|weekly|monthly [--container NAME]
 ttt unmapped [--days N] where 'other' time goes
-ttt containers [add NAME --domain D --path P --app A --title T --profile P | rm NAME | undo]
+ttt containers [new NAME | group CHILD PARENT | ungroup CHILD | add NAME --domain D --path P --app A --title T --profile P | rm NAME | undo]
+ttt move site|app|path VALUE CONTAINER --from YYYY-MM-DD --to YYYY-MM-DD   only those days
+ttt move site|app|path VALUE CONTAINER --always                            as a rule
+ttt move doc|page NAME CONTAINER --always --in APP_OR_SITE                 one file, as a rule
+ttt undo                undo the last move (rules and per-period moves)
+ttt daily|weekly|monthly --json [--offset N]   data for the macOS window
+ttt daily|weekly|monthly --stats --json [--offset N]   stats for the window
+ttt heatmap --json      time per day, last 365 days
 ttt settings [set KEY VALUE]
 ttt tail | doctor | prune [--days N]
 ttt tracker on|off | menubar on|off
@@ -117,6 +155,8 @@ python3 -m venv .venv && .venv/bin/pip install pytest
 ```
 
 `import_chronoid.py` is a one-off importer for a Chronoid backup, kept for reference.
+`demo.py DIR` builds a year of fake data for screenshots and manual tests
+(`HOME=DIR/home ./menubar --snapshot out.png -layout columns -period weekly`).
 
 ## License
 

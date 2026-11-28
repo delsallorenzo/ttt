@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>The Time Tracker</string>
+    <key>CFBundleDisplayName</key>
+    <string>The Time Tracker</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.thetimetracker.ttt</string>
+    <key>CFBundleExecutable</key>
+    <string>TTT</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>TTTRepo</key>
+    <string>__REPO__</string>
+    <key>TTTPython</key>
+    <string>__PYTHON__</string>
+</dict>
+</plist>

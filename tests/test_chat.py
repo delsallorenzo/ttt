@@ -187,3 +187,23 @@ def test_move_path_uses_full_path(tmp_path):
     chat_exec({"tool": "move", "items": [1], "container": "dl"}, ctx)
     full = os.path.expanduser("~/Downloads/new/")
     assert load_simple_yaml(ctx["containers"])["dl"] == [{"type": "path", "value": full}]
+
+
+def test_chat_move_only_period(tmp_path):
+    import time
+    from cli import chat_exec, load_simple_yaml
+    from overrides import load_overrides
+    db = str(tmp_path / "mp.db")
+    _seed(db)
+    ctx = _ctx(tmp_path, db)
+    chat_exec({"tool": "show_unmapped"}, ctx)
+    ctx["period"] = ("2026-11-23", "2026-11-29")
+    out = chat_exec({"tool": "move", "items": [1], "container": "p", "only": "period"}, ctx)
+    assert "2026-11-23..2026-11-29" in out
+    ovs = load_overrides(str(tmp_path / "overrides.yaml"))
+    assert [(o["from"], o["to"], o["container"]) for o in ovs] == [("2026-11-23", "2026-11-29", "p")]
+    assert "p" not in load_simple_yaml(ctx["containers"])
+    del ctx["period"]
+    chat_exec({"tool": "move", "items": [1], "container": "q", "only": "period"}, ctx)
+    today = time.strftime("%Y-%m-%d")
+    assert load_overrides(str(tmp_path / "overrides.yaml"))[-1]["from"] == today

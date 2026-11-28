@@ -5,7 +5,7 @@ import sqlite3
 from urllib.parse import urlparse
 
 SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "schema.sql")
-IDLE_SECS = int(os.environ.get("USAGE_IDLE_SECS", "180"))
+IDLE_SECS = int(os.environ.get("USAGE_IDLE_SECS", "120"))
 WEIGHT_SECS = 5
 
 BROWSER_URL_SCRIPT = {
@@ -87,6 +87,62 @@ def _idle_seconds():
     return int(m.group(1)) / 1e9 if m else 0.0
 
 
+def _fourcc(s):
+    import struct
+    return struct.unpack(">I", s.encode())[0]
+
+
+def av_busy():
+    """Un processo registra dal microfono o una webcam e' accesa (call, video)?
+    CoreAudio/CoreMediaIO via ctypes: nessun permesso, nessuna dipendenza. Errori -> False."""
+    import ctypes
+
+    class Addr(ctypes.Structure):
+        _fields_ = [("sel", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("elem", ctypes.c_uint32)]
+
+    u32, ptr = ctypes.c_uint32, ctypes.c_void_p
+    try:
+        ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+        cm = ctypes.CDLL("/System/Library/Frameworks/CoreMediaIO.framework/CoreMediaIO")
+        ca.AudioObjectGetPropertyDataSize.argtypes = [u32, ptr, u32, ptr, ctypes.POINTER(u32)]
+        ca.AudioObjectGetPropertyData.argtypes = [u32, ptr, u32, ptr, ctypes.POINTER(u32), ptr]
+        cm.CMIOObjectGetPropertyDataSize.argtypes = [u32, ptr, u32, ptr, ctypes.POINTER(u32)]
+        # CMIO ha un argomento in piu' (dataSize in ingresso)
+        cm.CMIOObjectGetPropertyData.argtypes = [u32, ptr, u32, ptr, u32, ctypes.POINTER(u32), ptr]
+        glob = _fourcc("glob")
+
+        def objects(size_fn, get, sel):
+            a, n = Addr(_fourcc(sel), glob, 0), u32(0)
+            if size_fn(1, ctypes.byref(a), 0, None, ctypes.byref(n)) or not n.value:
+                return []
+            buf = (u32 * (n.value // 4))()
+            return list(buf) if get(a, n, buf) == 0 else []
+
+        def flag(get, obj, sel):
+            v = u32(0)
+            return get(obj, Addr(_fourcc(sel), glob, 0), v) == 0 and v.value != 0
+
+        def ca_get(obj, a, v):
+            return ca.AudioObjectGetPropertyData(obj, ctypes.byref(a), 0, None, ctypes.byref(u32(4)),
+                                                 ctypes.byref(v))
+
+        def cm_get(obj, a, v):
+            return cm.CMIOObjectGetPropertyData(obj, ctypes.byref(a), 0, None, 4, ctypes.byref(u32(0)),
+                                                ctypes.byref(v))
+
+        procs = objects(ca.AudioObjectGetPropertyDataSize,
+                        lambda a, n, buf: ca.AudioObjectGetPropertyData(1, ctypes.byref(a), 0, None,
+                                                                        ctypes.byref(n), buf), "prs#")
+        if any(flag(ca_get, p, "piri") for p in procs):  # processo che registra dall'ingresso
+            return True
+        cams = objects(cm.CMIOObjectGetPropertyDataSize,
+                       lambda a, n, buf: cm.CMIOObjectGetPropertyData(1, ctypes.byref(a), 0, None, n.value,
+                                                                      ctypes.byref(u32(0)), buf), "dev#")
+        return any(flag(cm_get, d, "gone") for d in cams)  # webcam in uso da qualcuno
+    except Exception:
+        return False
+
+
 def collect_sample(now_epoch, idle_limit=IDLE_SECS, allow_browser=True):
     sample = {"ts": now_epoch, "app_name": None, "bundle_id": None,
               "kind": "app", "domain": None, "finder_path": None,
@@ -99,7 +155,8 @@ def collect_sample(now_epoch, idle_limit=IDLE_SECS, allow_browser=True):
         return sample
     sample["app_name"], sample["bundle_id"] = name, bundle
     try:
-        idle = _idle_seconds() > idle_limit
+        # fermo da troppo, ma in call (microfono/webcam accesi) non e' una pausa
+        idle = _idle_seconds() > idle_limit and not av_busy()
     except Exception:
         idle = False
     if (name or "") in ("loginwindow", "ScreenSaverEngine"):

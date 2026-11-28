@@ -19,7 +19,7 @@ def test_report_view_frame(tmp_path):
     assert "usage last 7 days" not in frame  # stesso layout colonne, non report
     assert "sites" in frame and "containers" in frame
     assert "[weekly]" in frame
-    assert frame.splitlines()[-2].startswith("ttt ·")
+    assert frame.splitlines()[-2].startswith("TTT ·")
 
 
 def test_weekly_excludes_old_samples(tmp_path):
@@ -112,7 +112,7 @@ def test_render_frame_shows_current_and_totals(tmp_path):
     header = [l for l in frame.splitlines() if "sites" in l and "apps" in l]
     assert header, "sites/apps/containers must share one column-header row"
     footer = frame.splitlines()[-2]
-    assert "ttt" in footer and "today ·" in footer and "active total" in footer
+    assert "TTT" in footer and "Today ·" in footer and "active total" in footer
 
 
 def test_second_column_centered_and_rows_spaced(tmp_path):
@@ -144,7 +144,7 @@ def test_footer_anchored_bottom(tmp_path):
     frame = render_frame(db, now=now, width=90, height=12)
     lines = frame.splitlines()
     assert len(lines) == 12
-    assert lines[-2].startswith("ttt ·")
+    assert lines[-2].startswith("TTT ·")
 
 
 def test_palette_maps_commands():
@@ -162,7 +162,7 @@ def test_live_topline_is_date_not_app(tmp_path):
     now = _seed_home_finder(db)
     frame = render_frame(db, now=now, width=120, height=20, view="live")
     top = frame.splitlines()[0]
-    assert "today" in top and "[active" not in frame
+    assert "Today" in top and "[active" not in frame
 
 
 def test_next_period_cycles_three_views():
@@ -245,7 +245,7 @@ def test_weekly_offset_shows_previous_week(tmp_path):
     ])
     frame = render_frame(db, now=now, width=120, height=30, view="weekly", offset=-1)
     assert "oldsite.com" in frame and "github.com" not in frame
-    assert frame.splitlines()[-2].startswith("ttt ·")
+    assert frame.splitlines()[-2].startswith("TTT ·")
 
 
 def test_footer_two_lines_with_legend(tmp_path):
@@ -253,7 +253,7 @@ def test_footer_two_lines_with_legend(tmp_path):
     now = _seed_home_finder(db)
     frame = render_frame(db, now=now, width=120)
     lines = frame.splitlines()
-    assert lines[-2].startswith("ttt ·") and "[daily]" in lines[-2]
+    assert lines[-2].startswith("TTT ·") and "[daily]" in lines[-2]
     assert "[tab]" in lines[-1] and "[/]" in lines[-1] and "[q]" in lines[-1]
 
 
