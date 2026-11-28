@@ -20,14 +20,29 @@ the built-in AI chat.
   Add a rule today and last month is re-sorted too. No migrations of your data, ever.
 - **Python stdlib only.** No dependencies.
 
+## Download
+
+Get **TheTimeTracker.dmg** from [Releases](https://github.com/delsallorenzo/ttt/releases), drag
+The Time Tracker to Applications and open it. On first launch it starts the background tracker
+and adds itself to your login items; your data stays in `~/.usage`.
+
+- Needs Python 3 (macOS asks to install the Command Line Tools the first time, or run
+  `xcode-select --install`).
+- The app is not notarized (no Apple Developer ID): the first time, right-click it → **Open**,
+  or allow it in System Settings → Privacy & Security.
+- The terminal UI is inside the app:
+  `ln -s "/Applications/The Time Tracker.app/Contents/Resources/ttt" ~/.local/bin/ttt`.
+
+Build the DMG yourself with `mac/build_dmg.sh` (→ `dist/TheTimeTracker.dmg`).
+
 ## Requirements
 
 - macOS (uses `lsappinfo`, `ioreg`, AppleScript)
-- Python 3.12+
+- Python 3.9+ (stdlib only)
 - Browsers with URL support: Dia, Chrome, Chromium, Arc, Brave, Safari.
   Dia also records the active **profile**.
 
-## Install
+## Install from source
 
 ```sh
 git clone https://github.com/delsallorenzo/ttt.git ~/ttt

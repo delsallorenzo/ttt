@@ -62,3 +62,12 @@ def test_menubar_on_runs_the_app(tmp_path):
     dest = str(tmp_path / "com.usage.menubar.plist")
     menubar_cmd("on", runner=fake_runner_factory([]), dest=dest)
     assert "The Time Tracker.app/Contents/MacOS/TTT" in open(dest).read()
+
+
+def test_data_dir_inside_app(monkeypatch):
+    import cli
+    monkeypatch.setattr(cli, "BASE", "/Applications/The Time Tracker.app/Contents/Resources")
+    assert cli.data_dir() == os.path.expanduser("~/.usage")
+    assert cli.containers_path() == os.path.expanduser("~/.usage/containers.yaml")
+    monkeypatch.setattr(cli, "BASE", "/x/repo")
+    assert cli.data_dir() == "/x/repo"

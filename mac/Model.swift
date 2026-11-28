@@ -79,11 +79,25 @@ func shortPath(_ p: String) -> String {
     private var undoable = 0
     private var clearTask: Task<Void, Never>?
 
+    /// Dove sta `ttt`: il repo (installazione da sorgente, TTTRepo in Info.plist), le Resources
+    /// dell'app scaricata (DMG), o accanto all'eseguibile (binario `menubar` nel repo).
+    nonisolated static var codeDir: URL {
+        if let repo = Bundle.main.infoDictionary?["TTTRepo"] as? String, !repo.isEmpty {
+            return URL(fileURLWithPath: repo)
+        }
+        if let res = Bundle.main.resourceURL, FileManager.default.fileExists(atPath: res.appendingPathComponent("ttt").path) {
+            return res
+        }
+        return Bundle.main.executableURL!.resolvingSymlinksInPath().deletingLastPathComponent()
+    }
+
+    /// App scaricata: il codice Python e' dentro il bundle.
+    nonisolated static var standalone: Bool { codeDir == Bundle.main.resourceURL }
+
     nonisolated static func ttt(_ args: [String]) -> String {
         // nell'app il repo e il python sono scritti in Info.plist da `ttt menubar on`
         let info = Bundle.main.infoDictionary ?? [:]
-        let dir = (info["TTTRepo"] as? String).map { URL(fileURLWithPath: $0) }
-            ?? Bundle.main.executableURL!.resolvingSymlinksInPath().deletingLastPathComponent()
+        let dir = Store.codeDir
         let p = Process()
         // launchd ha un PATH minimo: serve il python giusto (env TTT_PYTHON o Info.plist)
         if let py = ProcessInfo.processInfo.environment["TTT_PYTHON"] ?? info["TTTPython"] as? String, !py.isEmpty {

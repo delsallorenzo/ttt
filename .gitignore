@@ -6,3 +6,4 @@ containers.yaml
 contexts.yaml
 docs/superpowers/
 overrides.yaml
+dist/

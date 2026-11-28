@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 let home = NSHomeDirectory()
@@ -54,6 +55,7 @@ func menubarTitle(_ t: (total: Int, containers: [(String, Int)])?) -> String {
             where other != NSRunningApplication.current { other.terminate() }
         }
         migratePrefs()
+        if Store.standalone { setUpStandalone() }
         NSApp.mainMenu = mainMenu()
         NSApp.setActivationPolicy(.accessory)  // nel Dock solo con la finestra aperta
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -149,6 +151,18 @@ func menubarTitle(_ t: (total: Int, containers: [(String, Int)])?) -> String {
     /// Finestra chiusa: via dal Dock, resta la menubar.
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+    }
+
+    /// App scaricata dal DMG: avvia il tracker (LaunchAgent) e apri l'app al login, la prima volta.
+    func setUpStandalone() {
+        let agent = home + "/Library/LaunchAgents/com.usage.tracker.plist"
+        if !FileManager.default.fileExists(atPath: agent) {
+            Task.detached { _ = Store.ttt(["tracker", "on"]) }
+        }
+        if !UserDefaults.standard.bool(forKey: "loginItemSet") {
+            try? SMAppService.mainApp.register()
+            UserDefaults.standard.set(true, forKey: "loginItemSet")
+        }
     }
 
     /// Le preferenze del vecchio binario `menubar` passano all'app (layout, gruppi chiusi, barra).

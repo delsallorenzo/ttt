@@ -20,6 +20,12 @@ HOME = os.path.expanduser("~")
 BASE = os.path.dirname(os.path.abspath(__file__))
 
 
+def data_dir():
+    """Dove stanno containers/contexts/overrides: accanto al codice, o ~/.usage se il codice
+    e' dentro l'app scaricata (il bundle non si modifica e si sostituisce agli aggiornamenti)."""
+    return os.path.expanduser("~/.usage") if ".app/Contents/" in BASE else BASE
+
+
 def load_simple_yaml(path):
     """Sottoinsieme minimo: `nome:` poi righe `- {type: x, value: y}`."""
     rules, cur = {}, None
@@ -277,8 +283,8 @@ def live_parts(db, view, now, offset=0):
     if not os.path.exists(db):
         return None, "DB empty: daemon hasn't written yet"
     frm, to = view_range(view, now, offset)
-    ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
-    prj = load_simple_yaml(os.path.join(BASE, "containers.yaml"))
+    ctx = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
+    prj = load_simple_yaml(os.path.join(data_dir(), "containers.yaml"))
     s = summarize_range(db, int(frm), int(to), ctx, prj, overrides=_ovs())
     if not s["n"]:
         label = view_label(view if view != "live" else "daily", frm, to, now, offset)
@@ -294,7 +300,7 @@ def summary_json(db, view, now, offset=0):
     if not os.path.exists(db):
         return {"error": "DB empty: daemon hasn't written yet"}
     frm, to = view_range(view, now, offset)
-    ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
+    ctx = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
     prj = load_simple_yaml(containers_path())
     s = summarize_range(db, int(frm), int(to), ctx, prj, overrides=_ovs())
     pc = dict(s["containers"])
@@ -427,7 +433,7 @@ def _table(title, items):
 
 
 def containers_path():
-    return os.path.join(BASE, "containers.yaml")
+    return os.path.join(data_dir(), "containers.yaml")
 
 
 RULE_TYPES = ("domain", "path", "app", "title_contains", "profile", "file")
@@ -1187,7 +1193,7 @@ def chat_exec(action, ctx):
         if name not in prj:
             known = ", ".join(prj) or "none"
             return f"no container '{name}'. Existing: {known}"
-        ctx_rules = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
+        ctx_rules = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
         s = summarize_range(db, now - 30 * 86400, now, ctx_rules, prj, project=name,
                             overrides=_ovs(cpath))
         lines = [f"{name}: last 30d {fmt_dur(s['total'])} ({s['n']} samples)"]
@@ -1195,7 +1201,7 @@ def chat_exec(action, ctx):
                                      for r in prj[name]])
     if tool == "show_unmapped":
         d = int(action.get("days") or days)
-        ctx_rules = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
+        ctx_rules = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
         u = summarize_range(db, int(dfrm) - (d - 1) * 86400, now,
                             ctx_rules, prj, unmapped_only=True, overrides=_ovs(cpath))
         items = ([("site", k, v) for k, v in u["sites"][:15]]
@@ -1210,7 +1216,7 @@ def chat_exec(action, ctx):
     if tool == "query_time":
         name = (action.get("container") or action.get("name") or "").strip()
         d = int(action.get("days") or days)
-        ctx_rules = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
+        ctx_rules = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
         s = summarize_range(db, int(dfrm) - (d - 1) * 86400, now,
                             ctx_rules, prj,
                             project=name if name and name != "other" else None,
@@ -1458,7 +1464,7 @@ def period_total(db, view, now, offset=0):
     frm, to = view_range(view, now, offset)
     label = view_label(view if view != "live" else "daily", frm, to, now,
                        offset)
-    ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
+    ctx = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
     s = summarize_range(os.path.expanduser(db), int(frm), int(to), ctx,
                         load_simple_yaml(containers_path()), overrides=_ovs())
     return label, fmt_dur(s["total"]), s["n"]
@@ -1861,7 +1867,8 @@ def install_app():
     os.makedirs(os.path.join(contents, "MacOS"), exist_ok=True)
     os.makedirs(os.path.join(contents, "Resources"), exist_ok=True)
     shutil.copy(os.path.join(BASE, "menubar"), os.path.join(contents, "MacOS", "TTT"))
-    shutil.copy(os.path.join(BASE, "mac", "AppIcon.icns"), os.path.join(contents, "Resources"))
+    for f in ("AppIcon.icns", "Assets.car"):  # Assets.car: icona Liquid Glass (macOS 26+)
+        shutil.copy(os.path.join(BASE, "mac", f), os.path.join(contents, "Resources"))
     with open(os.path.join(BASE, "mac", "Info.plist")) as f:
         info = f.read().replace("__REPO__", BASE).replace("__PYTHON__", sys.executable)
     with open(os.path.join(contents, "Info.plist"), "w") as f:
@@ -1986,8 +1993,8 @@ def run_cli(argv, db=None):
         ndays = int(args[args.index("--days") + 1]) if "--days" in args else 1
         dfrm, _to, _label = day_bounds("daily", now)
         frm = int(dfrm) - (ndays - 1) * 86400
-        ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
-        prj = load_simple_yaml(os.path.join(BASE, "containers.yaml"))
+        ctx = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
+        prj = load_simple_yaml(os.path.join(data_dir(), "containers.yaml"))
         full = summarize_range(db, frm, now, ctx, prj, overrides=_ovs())
         s = summarize_range(db, frm, now, ctx, prj, unmapped_only=True, overrides=_ovs())
         share = f", {100 * s['total'] // full['total']}% of total" if full["total"] else ""
@@ -2012,8 +2019,8 @@ def run_cli(argv, db=None):
     frm, to, label = day_bounds(cmd if cmd in ("daily", "weekly", "monthly") else "daily")
     if not os.path.exists(db):
         return "DB empty: daemon hasn't written yet"
-    ctx = load_simple_yaml(os.path.join(BASE, "contexts.yaml"))
-    prj = load_simple_yaml(os.path.join(BASE, "containers.yaml"))
+    ctx = load_simple_yaml(os.path.join(data_dir(), "contexts.yaml"))
+    prj = load_simple_yaml(os.path.join(data_dir(), "containers.yaml"))
     s = summarize_range(db, int(frm), int(to), ctx, prj, project=proj_filter,
                         overrides=_ovs())
     sites, apps, paths = s["sites"][:10], s["apps"][:10], s["paths"][:10]
