@@ -35,8 +35,12 @@ def _hits(rules, sample):
     app = (sample.get("app_name") or "").lower()
     title = (sample.get("title") or "").lower()
     profile = (sample.get("profile") or "").lower()
+    day = sample.get("day")
     out = []
     for name, rs in (rules or {}).items():
+        arch = next((r.get("value") for r in rs if r.get("type") == "archived"), None)
+        if arch and day and day >= arch:
+            continue  # container archiviato: le sue regole valgono solo prima di quel giorno
         for r in rs:
             v = (r.get("value") or "").lower()
             if not v:

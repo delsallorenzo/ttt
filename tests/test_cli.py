@@ -42,11 +42,11 @@ def test_json_output(tmp_path, monkeypatch):
     db = str(tmp_path / "j.db")
     seed(db, active_samples=12)
     d = json.loads(run_cli(["daily", "--json"], db=db))
-    assert set(d) == {"label", "from", "to", "total", "containers", "items"}
+    assert set(d) == {"label", "from", "to", "total", "containers", "items", "other_name"}
     assert d["from"] == d["to"] == time.strftime("%Y-%m-%d")
-    assert d["containers"] == [{"name": "work", "secs": 60, "group": ""},
-                               {"name": "other", "secs": 0, "group": ""},
-                               {"name": "ignored", "secs": 0, "group": ""}]
+    assert d["containers"] == [{"name": "work", "secs": 60, "group": "", "archived": ""},
+                               {"name": "other", "secs": 0, "group": "", "archived": ""},
+                               {"name": "ignored", "secs": 0, "group": "", "archived": ""}]
     assert d["items"] == [{"kind": "site", "value": "github.com", "container": "work",
                            "secs": 60, "override": False, "app": "github.com"}]
     y = json.loads(run_cli(["daily", "--json", "--offset", "-1"], db=db))

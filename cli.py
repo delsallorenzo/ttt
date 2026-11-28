@@ -170,6 +170,20 @@ def _date(ts):
     return time.strftime("%Y-%m-%d", time.localtime(ts))
 
 
+def _item(kind, domain, path, app, title, profile):
+    """La voce di un campione: (kind, valore, app/sito di appartenenza) o None."""
+    dn = doc_name(app, title) if kind == "app" and app else ""
+    pn = page_name(domain, title, profile) if kind == "browser" and domain else ""
+    return ("page", pn, domain) if pn else \
+        ("site", domain, domain) if kind == "browser" and domain else \
+        ("path", path, "") if kind == "finder" and path else \
+        ("doc", dn, app) if dn else ("app", app, app) if app else None
+
+
+def _archived(prj):
+    return any(r.get("type") == "archived" for rs in (prj or {}).values() for r in rs)
+
+
 def summarize_range(db, frm, to, ctx, prj, project=None, unmapped_only=False,
                     overrides=None):
     """Aggregati via SQL (GROUP BY sulle combo distinte): veloce anche su 1M righe.
@@ -178,8 +192,8 @@ def summarize_range(db, frm, to, ctx, prj, project=None, unmapped_only=False,
     overrides = eccezioni per periodo: vincono su ogni regola."""
     lo, hi = _date(frm), _date(to)
     ovs = [o for o in overrides or () if o["from"] <= hi and o["to"] >= lo]
-    # il giorno serve solo se ci sono eccezioni nel range: altrimenti query di sempre
-    day = "date(ts,'unixepoch','localtime')" if ovs else "NULL"
+    # il giorno serve solo con eccezioni o archiviati: altrimenti query di sempre
+    day = "date(ts,'unixepoch','localtime')" if ovs or _archived(prj) else "NULL"
     con = sqlite3.connect(os.path.expanduser(db))
     try:
         combos = con.execute(
@@ -196,17 +210,12 @@ def summarize_range(db, frm, to, ctx, prj, project=None, unmapped_only=False,
             continue
         secs = count * WEIGHT_SECS
         sample = {"domain": domain, "finder_path": path,
-                  "app_name": app, "title": title, "profile": profile}
+                  "app_name": app, "title": title, "profile": profile, "day": d}
         p, c = apply_rules(sample, ctx, prj)
         o = override_for(sample, d, ovs)
         if o:
             p = o
-        dn = doc_name(app, title) if kind == "app" and app else ""
-        pn = page_name(domain, title, profile) if kind == "browser" and domain else ""
-        item = ("page", pn, domain) if pn else \
-            ("site", domain, domain) if kind == "browser" and domain else \
-            ("path", path, "") if kind == "finder" and path else \
-            ("doc", dn, app) if dn else ("app", app, app) if app else None
+        item = _item(kind, domain, path, app, title, profile)
         if item and not (project is not None and p != project) \
                 and not (unmapped_only and p != "other"):
             key = item[:2] + (p, item[2])
@@ -295,7 +304,11 @@ def summary_json(db, view, now, offset=0):
     a, b = period_dates(view, now, offset)
     return {"label": view_label(view, frm, to, now, offset), "from": a, "to": b,
             "total": s["total"],
-            "containers": [{"name": k, "secs": pc.get(k, 0), "group": groups.get(k, "")} for k in names],
+            "other_name": other_name(prj),
+            "containers": [{"name": k, "secs": pc.get(k, 0), "group": groups.get(k, ""),
+                            "archived": next((r["value"] for r in prj.get(k, [])
+                                              if r.get("type") == "archived"), "")}
+                           for k in names],
             "items": [{"kind": k, "value": v, "container": c, "secs": secs, "override": o, "app": a}
                       for k, v, c, secs, o, a in s["items"]]}
 
@@ -316,7 +329,7 @@ def bucket_totals(db, frm, to, prj, overrides, by="day"):
     out = {}
     for bk, d, _kind, domain, path, app, title, profile, count in rows:
         sample = {"domain": domain, "finder_path": path, "app_name": app,
-                  "title": title, "profile": profile}
+                  "title": title, "profile": profile, "day": d}
         p = override_for(sample, d, overrides) or apply_rules(sample, {}, prj)[0]
         cs = out.setdefault(bk, {})
         cs[p] = cs.get(p, 0) + count * WEIGHT_SECS
@@ -499,6 +512,100 @@ def containers_group(path, child, parent):
     return f"{child} is now grouped under {parent}" if parent else f"{child} is no longer grouped"
 
 
+def other_name(prj):
+    """Etichetta di 'other' (la chiave interna non cambia mai)."""
+    return next((r["value"] for r in prj.get("other", []) if r.get("type") == "name"), "general")
+
+
+def containers_rename(path, old, new, merge=False):
+    """Rinomina un container (other: cambia solo l'etichetta). merge=True unisce a uno esistente."""
+    current = load_simple_yaml(path)
+    new = (new or "").strip()
+    if _bad_name(new) or new in ("other", IGNORED):
+        return f"invalid container name '{new}'"
+    if old == "other":
+        _backup_containers(path)
+        current["other"] = [r for r in current.get("other", []) if r.get("type") != "name"] + [
+            {"type": "name", "value": new}]
+        _write_containers(path, current)
+        return f"other is now called '{new}'"
+    if old not in current:
+        return f"no container '{old}'"
+    if new in current and not merge:
+        return f"can't rename: '{new}' already exists"
+    _backup_containers(path)
+    renamed = {}
+    for n, rs in current.items():
+        target = new if n in (old, new) else n
+        renamed.setdefault(target, [])
+        renamed[target] += [r for r in rs if r not in renamed[target]]
+    for n in renamed:  # i raggruppamenti seguono il nuovo nome; mai dentro se stesso
+        renamed[n] = [{"type": "group", "value": new} if r == {"type": "group", "value": old} else r
+                      for r in renamed[n]]
+        renamed[n] = [r for r in renamed[n] if r != {"type": "group", "value": n}]
+    _write_containers(path, renamed)
+    opath = overrides_path_for(path)  # anche le eccezioni seguono il nome
+    ovs = load_overrides(opath)
+    if any(o["container"] == old for o in ovs):
+        write_overrides(opath, [dict(o, container=new) if o["container"] == old else o for o in ovs])
+    return f"renamed '{old}' to '{new}' ({len(renamed[new])} rules)"
+
+
+def containers_archive(path, name, on=True):
+    """Archivia (regole spente da oggi) o riattiva un container. Nessun dato cancellato."""
+    current = load_simple_yaml(path)
+    if name in ("other", IGNORED):
+        return f"can't archive '{name}'"
+    if name not in current:
+        return f"no container '{name}'"
+    _backup_containers(path)
+    current[name] = [r for r in current[name] if r.get("type") != "archived"]
+    today = time.strftime("%Y-%m-%d")
+    if on:
+        current[name].append({"type": "archived", "value": today})
+    _write_containers(path, current)
+    return f"archived {name} from {today}" if on else f"{name} is active again"
+
+
+def export_csv(db, name, frm=None, to=None):
+    """CSV per giorno e voce di un container (con i membri se e' un capogruppo). Minuti con 1 decimale."""
+    import csv
+    import io
+    prj = load_simple_yaml(containers_path())
+    if name not in prj and name not in ("other", IGNORED):
+        return f"no container '{name}'"
+    names = [name] + [n for n, g in container_groups(prj).items() if g == name]
+    lo = time.mktime(time.strptime(frm, "%Y-%m-%d")) if frm else 0
+    hi = time.mktime(time.strptime(to, "%Y-%m-%d")) + 86399 if to else time.time()
+    ovs = _ovs()
+    con = sqlite3.connect(os.path.expanduser(db))
+    try:
+        rows = con.execute(
+            "SELECT date(ts,'unixepoch','localtime') d, kind, domain, finder_path, app_name, title,"
+            " profile, COUNT(*) FROM samples WHERE ts>=? AND ts<=? AND is_idle=0"
+            " GROUP BY d, kind, domain, finder_path, app_name, title, profile", (int(lo), int(hi))).fetchall()
+    finally:
+        con.close()
+    agg = {}
+    for d, kind, domain, path, app, title, profile, count in rows:
+        sample = {"domain": domain, "finder_path": path, "app_name": app, "title": title,
+                  "profile": profile, "day": d}
+        c = override_for(sample, d, ovs) or apply_rules(sample, {}, prj)[0]
+        it = _item(kind, domain, path, app, title, profile)
+        if c not in names or not it:
+            continue
+        label = f"{it[2]} · {it[1]}" if it[0] in ("doc", "page") else it[1]
+        key = (d, c, it[0], label)
+        agg[key] = agg.get(key, 0) + count * WEIGHT_SECS
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(["date", "container", "kind", "item", "minutes"])
+    for (d, c, kind, label), secs in sorted(agg.items(), key=lambda kv: (kv[0][0], names.index(kv[0][1]),
+                                                                          -kv[1])):
+        w.writerow([d, c, kind, label, f"{secs / 60:.1f}"])
+    return out.getvalue().rstrip("\n")
+
+
 def containers_rm(path, name):
     """Cancella un container intero. Ritorna un messaggio."""
     path = path or containers_path()
@@ -606,6 +713,14 @@ def containers_cmd(args, path=None):
         if not args:
             return "usage: containers rm NAME"
         return containers_rm(path, args[0])
+    if sub in ("archive", "unarchive"):
+        if not args:
+            return "usage: containers archive|unarchive NAME"
+        return containers_archive(path or containers_path(), args[0], sub == "archive")
+    if sub == "rename":
+        if len(args) < 2:
+            return "usage: containers rename OLD NEW"
+        return containers_rename(path or containers_path(), args[0], args[1])
     if sub in ("group", "ungroup"):
         if len(args) < (2 if sub == "group" else 1):
             return "usage: containers group CHILD PARENT | containers ungroup CHILD"
@@ -1157,22 +1272,9 @@ def chat_exec(action, ctx):
         return containers_rm(cpath, action.get("name", ""))
     if tool == "rename_container":
         old, new = (action.get("old") or "").strip(), (action.get("new") or "").strip()
-        if old not in prj:
-            return f"no container '{old}'"
         if not new or ":" in new:
             return "usage: rename needs a new non-empty name"
-        _backup_containers(cpath)
-        renamed = {}
-        for n, rs in prj.items():
-            target = new if n in (old, new) else n
-            renamed.setdefault(target, [])
-            renamed[target] += [r for r in rs if r not in renamed[target]]
-        for n in renamed:  # i raggruppamenti seguono il nuovo nome; mai dentro se stesso
-            renamed[n] = [{"type": "group", "value": new} if r == {"type": "group", "value": old} else r
-                          for r in renamed[n]]
-            renamed[n] = [r for r in renamed[n] if r != {"type": "group", "value": n}]
-        _write_containers(cpath, renamed)
-        return f"renamed '{old}' to '{new}' ({len(renamed[new])} rules)"
+        return containers_rename(cpath, old, new, merge=True)
     if tool == "undo":
         return containers_undo(cpath)
     return (f"unknown tool '{tool}'. Available: list_containers, show_container, "
@@ -1470,6 +1572,9 @@ usage: ttt [command] [options]
   containers         list containers and rule counts
   containers new NAME  create an empty container
   containers group CHILD PARENT | ungroup CHILD   group containers together
+  containers archive|unarchive NAME   archive: rules stop from today, data stays
+  containers rename OLD NEW   rename (other: only its label, default 'general')
+  export CONTAINER [--from D --to D]   CSV: date,container,kind,item,minutes
   containers add NAME --domain D [--path P] [--app A] [--title T] [--profile P]
   containers rm NAME delete a container
   containers undo    restore containers.yaml before the last change
@@ -1658,7 +1763,8 @@ def run_live(db=None):
                 continue
             dirty = True
             cols = nav_items(parts[1]) if parts else [[], []]
-            names = list(load_simple_yaml(containers_path()))
+            names = [n for n, rs in load_simple_yaml(containers_path()).items()  # archiviati: fuori dal menu
+                     if not any(r.get("type") == "archived" for r in rs)]
             st["view"] = view
             if worker:
                 worker.ctx["period"] = period_dates(view, now, offset)
@@ -1838,6 +1944,13 @@ def run_cli(argv, db=None):
 
     if cmd == "undo":
         return containers_undo()
+
+    if cmd == "export":
+        if not args or args[0].startswith("--"):
+            return "usage: ttt export CONTAINER [--from YYYY-MM-DD --to YYYY-MM-DD]"
+        frm = args[args.index("--from") + 1] if "--from" in args else None
+        to = args[args.index("--to") + 1] if "--to" in args else None
+        return export_csv(db, args[0], frm, to)
 
     if cmd == "move":
         usage = ("usage: ttt move site|app|path VALUE CONTAINER "
