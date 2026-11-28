@@ -5,7 +5,7 @@ let kindIcon = ["app": "app", "site": "globe", "path": "folder", "doc": "doc", "
 
 /// Pastello per l'n-esimo gruppo della colonna: gruppi vicini hanno sempre colori diversi.
 func pastel(_ key: String, _ n: Int) -> Color {
-    if ["site", "app", "path"].contains(key) { return .gray }  // "under 2m" di colonna: neutro
+    if ["site", "app", "path", "archive"].contains(key) { return .gray }  // "under 2m" e archivio: neutri
     let hues: [Double] = [0.33, 0.08, 0.83, 0.5, 0.15, 0.95, 0.7, 0.58]  // niente azzurro per primo: sembra la selezione
     return Color(hue: hues[n % hues.count], saturation: 0.55, brightness: 0.95)
 }
@@ -21,7 +21,6 @@ func label(_ it: Item, parent: Bool) -> String {
 
 struct ContentView: View {
     @ObservedObject var store: Store
-    @State private var newName = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,15 +43,6 @@ struct ContentView: View {
                 .padding(.horizontal, 12).padding(.vertical, 6)
         }
         .frame(minWidth: 820, minHeight: 480)
-        .alert("New container", isPresented: Binding(get: { store.pending != nil },
-                                                    set: { if !$0 { store.pending = nil } })) {
-            TextField("Name", text: $newName)
-            Button("Move") { store.createAndMove(newName); newName = "" }
-            Button("Cancel", role: .cancel) { newName = "" }
-        } message: {
-            Text(store.pending?.items.isEmpty == true ? "Empty container: then move items with its number"
-                 : store.pending?.always == true ? "Always (as a rule)" : "Only \(periodWord)")
-        }
     }
 
     var periodWord: String {
@@ -65,7 +55,7 @@ struct ContentView: View {
 
     var hint: String {
         store.layout == "stats" ? "Click a day in the heatmap to open it"
-            : "↑↓←→ Select · 1–9 Move only \(periodWord) · ⇧1–9 Always · 0 Other · ⌫ Ignore · ⇧⌫ Ignore always · ⌘Z Undo · Drag works too"
+            : "Drag onto a container: only \(periodWord) · ⇧ Drag: always · ↑↓←→ Select · ⌫ Ignore · ⇧⌫ Ignore always · ⌘Z Undo · Right-click a container for more"
     }
 
     var header: some View {
@@ -132,10 +122,56 @@ struct DropTarget: ViewModifier {
                 if let c = container {
                     items.forEach { store.move($0, to: c, always: always) }
                 } else {
-                    store.pending = Pending(items: items, always: always)
+                    store.editing = .new(items: items, always: always)  // la riga diventa un campo
                 }
                 return true
             } isTargeted: { targeted = $0 }
+    }
+}
+
+/// Campo nella colonna (nuovo container o rinomina): Invio conferma, Esc annulla.
+struct InlineField: View {
+    @ObservedObject var store: Store
+    let initial: String
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Name", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            .onAppear { text = initial; focused = true }
+            .onSubmit { store.submit(text) }
+            .onExitCommand { store.editing = nil }
+    }
+}
+
+/// Tasto destro su un container.
+struct ContainerMenu: View {
+    @ObservedObject var store: Store
+    let b: Bucket
+
+    var body: some View {
+        if b.name != ignored {
+            Button("Rename…") { store.editing = .rename(b.name) }
+        }
+        if b.name != "other" && b.name != ignored {
+            if (b.archived ?? "").isEmpty {
+                Button("Archive") { store.archive(b.name, true) }
+            } else {
+                Button("Unarchive") { store.archive(b.name, false) }
+            }
+            if !(b.group ?? "").isEmpty {
+                Button("Remove from group") { store.group(b.name, under: nil) }
+            }
+        }
+        Divider()
+        Button("Export \(periodName)…") { store.export(b.name, all: false) }
+        Button("Export all time…") { store.export(b.name, all: true) }
+    }
+
+    var periodName: String {
+        ["weekly": "this week", "monthly": "this month"][store.period] ?? (store.offset == 0 ? "today" : "this day")
     }
 }
 
@@ -239,16 +275,23 @@ struct ColumnsLayout: View {
             }
             .onTapGesture { store.tap(row, col: c, index: r) }
             .modifier(DropTarget(store: store, container: name))
+            .contextMenu {
+                if let b = store.summary?.containers.first(where: { $0.name == name }) { ContainerMenu(store: store, b: b) }
+            }
         case .container(let b, let child):
             RowShell(selected: selected, filtered: store.filter == b.name) {
-                Text(store.number(b.name).map(String.init) ?? " ")
-                    .font(.caption2.monospacedDigit()).frame(width: 14)
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary.opacity(0.5)))
-                    .opacity(store.number(b.name) == nil ? 0 : 1)
-                Text(b.name).lineLimit(1)
+                Image(systemName: b.name == "other" ? "tray" : b.name == ignored ? "eye.slash"
+                      : (b.archived ?? "").isEmpty ? "shippingbox" : "archivebox")
+                    .font(.caption).opacity(0.6).frame(width: 16)
+                if store.editing == .rename(b.name) {
+                    InlineField(store: store, initial: store.display(b.name))
+                } else {
+                    Text(store.display(b.name)).lineLimit(1)
+                }
                 Spacer()
                 Text(fmtDur(b.secs)).opacity(0.6).monospacedDigit()
             }
+            .contextMenu { ContainerMenu(store: store, b: b) }
             .opacity(b.name == ignored ? 0.55 : 1)
             .padding(.top, b.name == ignored ? 14 : 0)
             .padding(.leading, child ? 18 : 0)
@@ -258,7 +301,11 @@ struct ColumnsLayout: View {
         case .newContainer:
             RowShell(selected: selected) {
                 Image(systemName: "plus").frame(width: 16)
-                Text("New container"); Spacer()
+                if case .new = store.editing {
+                    InlineField(store: store, initial: "")
+                } else {
+                    Text("New container"); Spacer()
+                }
             }
             .foregroundStyle(.secondary)
             .onTapGesture { store.tap(row, col: c, index: r) }
@@ -267,7 +314,7 @@ struct ColumnsLayout: View {
             RowShell(selected: selected) {
                 Image(systemName: store.expanded.contains(key) ? "chevron.down" : "chevron.right")
                     .font(.caption).frame(width: 16)
-                Text("\(count) under 2m").opacity(0.7)
+                Text(key == "archive" ? "Archive (\(count))" : "\(count) under 2m").opacity(0.7)
                 Spacer()
                 Text(fmtDur(secs)).opacity(0.6).monospacedDigit()
             }
@@ -280,7 +327,7 @@ struct ColumnsLayout: View {
                 Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 6)
                 if let container, store.filter == nil, container != "other" {
-                    Text(container).font(.caption).opacity(0.6).lineLimit(1)
+                    Text(store.display(container)).font(.caption).opacity(0.6).lineLimit(1)
                 }
                 if pinned {
                     Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.orange)
@@ -299,7 +346,7 @@ struct ColumnsLayout: View {
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 6)
                 if store.filter == nil && item.container != "other" {
-                    Text(item.container).font(.caption).opacity(0.6).lineLimit(1)
+                    Text(store.display(item.container)).font(.caption).opacity(0.6).lineLimit(1)
                 }
                 if !item.override && item.container != "other" {  // pin = ci va da sola, per regola
                     Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.orange)

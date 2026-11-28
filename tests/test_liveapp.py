@@ -31,7 +31,7 @@ def test_move_item_path_full(tmp_path):
 def test_move_item_other_removes_rule(tmp_path):
     from cli import move_item, load_simple_yaml
     p = _yaml(tmp_path, "a:\n  - {type: domain, value: x.com}\n")
-    assert "always goes to other" in move_item(p, "site", "x.com", "other")
+    assert "always goes to general" in move_item(p, "site", "x.com", "other")
     assert load_simple_yaml(p) == {"a": [], "other": [{"type": "domain", "value": "x.com"}]}
 
 

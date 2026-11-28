@@ -663,7 +663,7 @@ def move_item(cpath, kind, key, container, scope=""):
         # regola esatta in 'other': batte le regole piu' ampie (app, sottostringhe) che la tenevano
         current.setdefault("other", []).append(rule)
         _write_containers(cpath, current)
-        msg = f"{key.strip()} now always goes to other"
+        msg = f"{key.strip()} now always goes to {other_name(current)}"
     else:
         _backup_containers(cpath)
         msg = containers_add(cpath, name, [(t, v)])

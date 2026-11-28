@@ -71,7 +71,7 @@ struct StatsView: View {
         if let st = store.stats {
             VStack(alignment: .leading, spacing: 12) {  // uno sopra l altro: etichette intere
                 Chart(st.by_container, id: \.name) { b in
-                    BarMark(x: .value("Container", b.name), y: .value("Hours", Double(b.secs) / 3600))
+                    BarMark(x: .value("Container", store.display(b.name)), y: .value("Hours", Double(b.secs) / 3600))
                         .foregroundStyle(b.name == "other" ? Color.gray.opacity(0.45) : Color.accentColor)
                         .annotation(position: .top) {
                             Text("\(st.total > 0 ? Int(Double(b.secs) / Double(st.total) * 100 + 0.5) : 0)%")

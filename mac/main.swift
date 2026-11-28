@@ -14,11 +14,17 @@ func today() -> (total: Int, containers: [(String, Int)])? {
     let out = Store.ttt(["daily", "--json"])
     guard let d = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
           let t = d["total"] as? Int, let cs = d["containers"] as? [[String: Any]] else { return nil }
+    if let o = d["other_name"] as? String { DispatchQueue.main.async { otherLabel = o } }
     return (t, cs.compactMap { c in
-        guard let n = c["name"] as? String, let s = c["secs"] as? Int, n != ignored else { return nil }
+        guard let n = c["name"] as? String, let s = c["secs"] as? Int, n != ignored,
+              (c["archived"] as? String ?? "").isEmpty else { return nil }  // archiviati: fuori dal menu
         return (n, s)
     })
 }
+
+/// Etichetta di "other" vista dalla menubar (aggiornata a ogni lettura).
+var otherLabel = "general"
+func label(_ k: String) -> String { k == "other" ? otherLabel : k }
 
 /// Cosa mostrare in barra (tasto destro): "total" e/o nomi di container; vuoto = totale.
 var menubarShow: [String] {
@@ -30,7 +36,7 @@ func menubarTitle(_ t: (total: Int, containers: [(String, Int)])?) -> String {
     guard let t else { return "..." }
     let secs = Dictionary(t.containers, uniquingKeysWith: +)
     let parts = menubarShow.compactMap { k in
-        k == "total" ? fmtTotal(t.total) : secs[k].map { "\(k) \(fmtTotal($0))" }
+        k == "total" ? fmtTotal(t.total) : secs[k].map { "\(label(k)) \(fmtTotal($0))" }
     }
     return parts.isEmpty ? fmtTotal(t.total) : parts.joined(separator: " · ")
 }
@@ -106,7 +112,7 @@ func menubarTitle(_ t: (total: Int, containers: [(String, Int)])?) -> String {
             let head = menu.addItem(withTitle: "Show in menu bar", action: nil, keyEquivalent: "")
             head.isEnabled = false
             for key in ["total"] + (last?.containers.map(\.0) ?? []) {
-                let mi = menu.addItem(withTitle: key == "total" ? "Total" : key,
+                let mi = menu.addItem(withTitle: key == "total" ? "Total" : label(key),
                                       action: #selector(toggleShow(_:)), keyEquivalent: "")
                 mi.target = self
                 mi.representedObject = key

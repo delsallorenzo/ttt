@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import UniformTypeIdentifiers
 
 struct Item: Codable, Hashable, Identifiable {
     let kind, value, container: String
@@ -12,17 +13,22 @@ struct Bucket: Codable, Hashable {
     let name: String
     let secs: Int
     var group: String? = nil  // capogruppo, se il container e' raggruppato
+    var archived: String? = nil  // data di archiviazione, se archiviato
 }
 
 struct Summary: Codable {
     let label, from, to: String
+    var other_name: String? = nil  // etichetta di "other" (default general)
     let total: Int
     let containers: [Bucket]
     let items: [Item]
 }
 
-/// Voci rilasciate su "+ New container": aspettano il nome.
-struct Pending { let items: [Item]; let always: Bool }
+/// Campo di testo aperto nella colonna Containers: nuovo container (con le voci rilasciate) o rinomina.
+enum Editing: Equatable {
+    case new(items: [Item], always: Bool)
+    case rename(String)
+}
 
 /// Una riga navigabile della vista a colonne (la stessa lista serve a disegnare e alla tastiera).
 enum Row: Hashable {
@@ -59,7 +65,7 @@ func shortPath(_ p: String) -> String {
     @Published var offset = 0
     @Published var message: String?
     @Published var error: String?
-    @Published var pending: Pending?
+    @Published var editing: Editing?
     @Published var filter: String?               // nil = All
     @Published var expanded: Set<String> = []    // gruppi < 2m aperti (chiave: kind o "app:Nome")
     @Published var collapsedApps = Set(UserDefaults.standard.stringArray(forKey: "collapsedApps") ?? []) {
@@ -148,18 +154,9 @@ func shortPath(_ p: String) -> String {
 
     // MARK: colonne
 
-    /// Container numerati 1…9 nell'ordine del file; other = 0.
-    func number(_ name: String) -> Int? {
-        if name == "other" { return 0 }
-        let names = (summary?.containers ?? []).map(\.name).filter { $0 != "other" && $0 != ignored }
-        guard let i = names.firstIndex(of: name), i < 9 else { return nil }
-        return i + 1
-    }
-
-    func container(number n: Int) -> String? {
-        if n == 0 { return "other" }
-        let names = (summary?.containers ?? []).map(\.name).filter { $0 != "other" && $0 != ignored }
-        return n - 1 < names.count ? names[n - 1] : nil
+    /// Nome mostrato: "other" ha un'etichetta scelta dall'utente (default general).
+    func display(_ name: String) -> String {
+        name == "other" ? (summary?.other_name ?? "general") : name
     }
 
     /// Voci visibili di un tipo col filtro attuale (ignored solo se è lui il filtro).
@@ -179,7 +176,8 @@ func shortPath(_ p: String) -> String {
 
     func columns() -> [[Row]] {
         let cs = summary?.containers ?? []
-        let real = cs.filter { $0.name != ignored }
+        let real = cs.filter { $0.name != ignored && ($0.archived ?? "").isEmpty }
+        let archived = cs.filter { !($0.archived ?? "").isEmpty }
         var first: [Row] = [.all]
         for b in real where (b.group ?? "").isEmpty {
             let kids = real.filter { $0.group == b.name }
@@ -189,6 +187,10 @@ func shortPath(_ p: String) -> String {
         }
         first.append(.newContainer)
         if let ig = cs.first(where: { $0.name == ignored }) { first.append(.container(ig)) }
+        if !archived.isEmpty {  // progetti finiti: chiusi in fondo, i dati restano
+            first.append(.group(key: "archive", count: archived.count, secs: archived.reduce(0) { $0 + $1.secs }))
+            if expanded.contains("archive") { first += archived.map { .container($0, child: true) } }
+        }
         return [first, grouped(["site", "page"], key: "site"), grouped(["app", "doc"], key: "app"),
                 flat(items("path"), key: "path")]
     }
@@ -298,7 +300,7 @@ func shortPath(_ p: String) -> String {
         case .group(let key, _, _): toggle(key)
         case .app(let name, _, _, _, _):
             if collapsedApps.contains(name) { collapsedApps.remove(name) } else { collapsedApps.insert(name) }
-        case .newContainer: pending = Pending(items: [], always: false)  // chiede il nome
+        case .newContainer: editing = .new(items: [], always: false)  // la riga diventa un campo
         default: break
         }
     }
@@ -309,8 +311,6 @@ func shortPath(_ p: String) -> String {
 
     // MARK: tastiera
 
-    /// keyCode fisici: le cifre funzionano anche con ⇧ su layout italiano.
-    static let digits: [UInt16: Int] = [29: 0, 18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
 
     /// Ritorna true se il tasto è stato usato.
     func key(_ code: UInt16, shift: Bool) -> Bool {
@@ -331,11 +331,7 @@ func shortPath(_ p: String) -> String {
             if let it = movable(cell(cols, c, r)) { move(it, to: ignored, always: shift) }
             return true
         default:
-            guard let n = Store.digits[code] else { return false }
-            if let it = movable(cell(cols, c, r)), let target = container(number: n) {
-                move(it, to: target, always: shift)  // la selezione resta sull'indice = voce successiva
-            }
-            return true
+            return false
         }
         guard cols[c].indices.contains(r) else { return true }
         sel = (c, r)
@@ -365,7 +361,7 @@ func shortPath(_ p: String) -> String {
         // file e pagine: la regola "sempre" resta legata alla loro app o sito
         let scoped = ["doc", "page"].contains(item.kind) ? args + ["--in", item.app] : args
         write(scoped) { out in
-            if out.hasPrefix("moved") || out.hasSuffix("now always goes to other") { self.undoable += 1 }
+            if out.hasPrefix("moved") || out.contains("now always goes to") { self.undoable += 1 }
         }
     }
 
@@ -383,28 +379,56 @@ func shortPath(_ p: String) -> String {
         }
     }
 
-    /// Nome dal popup "New container": stesse regole di cli.py (niente other/ignored, niente :,{}[]).
-    func createAndMove(_ raw: String) {
+    /// Invio nel campo della colonna: crea (e sposta le voci rilasciate) o rinomina. Validazione in ttt.
+    func submit(_ raw: String) {
         let name = raw.trimmingCharacters(in: .whitespaces)
-        guard let p = pending else { return }
-        pending = nil
-        if name.isEmpty || name == "other" || name == ignored || name.contains(where: { ":,{}[]\n".contains($0) }) {
-            show("Invalid container name '\(name)'")
-            return
-        }
-        if p.items.isEmpty {  // clic su "+ New container": container vuoto
-            write(["containers", "new", name]) { out in
-                if out.hasPrefix("created") { self.undoable += 1 }
+        guard let e = editing else { return }
+        editing = nil
+        if name.isEmpty { return }
+        switch e {
+        case .rename(let old):
+            if name != display(old) { counted(["containers", "rename", old, name]) }
+        case .new(let items, let always):
+            if items.isEmpty {
+                counted(["containers", "new", name])
+            } else {
+                items.forEach { move($0, to: name, always: always) }  // move crea il container
             }
         }
-        p.items.forEach { move($0, to: name, always: p.always) }
+    }
+
+    func archive(_ name: String, _ on: Bool) { counted(["containers", on ? "archive" : "unarchive", name]) }
+
+    /// Scrittura che ⌘Z puo' annullare (se ttt non ha risposto con un errore).
+    private func counted(_ args: [String]) {
+        write(args) { out in
+            if !["no ", "can't", "invalid", "usage", "error", "container '"].contains(where: out.hasPrefix) {
+                self.undoable += 1
+            }
+        }
+    }
+
+    /// CSV di un container (periodo visto o tutto) salvato dove sceglie l'utente.
+    func export(_ name: String, all: Bool) {
+        guard let s = summary else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(display(name))-\(all ? "all" : s.from == s.to ? s.from : s.from + "_" + s.to).csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let args = ["export", name] + (all ? [] : ["--from", s.from, "--to", s.to])
+        Task {
+            let csv = await run(args)
+            guard csv.hasPrefix("date,") else { show(csv); return }
+            do {
+                try (csv + "\n").write(to: url, atomically: true, encoding: .utf8)
+                show("Exported \(url.lastPathComponent)")
+            } catch { show("Export failed: \(error.localizedDescription)") }
+        }
     }
 
     /// Container trascinato su un altro: raggruppamento (vuoto = esce dal gruppo).
     func group(_ child: String, under parent: String?) {
-        write(["containers"] + (parent.map { ["group", child, $0] } ?? ["ungroup", child])) { out in
-            if out.hasSuffix("grouped") || out.contains("grouped under") { self.undoable += 1 }
-        }
+        counted(["containers"] + (parent.map { ["group", child, $0] } ?? ["ungroup", child]))
     }
 
     /// Solo le mosse fatte da questa finestra: mai tornare a backup vecchi di giorni.

@@ -81,17 +81,23 @@ choose what the menu bar shows (total and/or any container), open the terminal U
   was moved only for the period you're looking at.
 - Drag a container onto another to group them (one level); drag it onto "All" to ungroup.
 
+Drag an item onto a container to move it **only for the day/week/month you're looking at**;
+hold **⇧** while dropping to make it a rule (always, history included).
+
 | key | does |
 |---|---|
-| `↑ ↓ ← →` | select |
-| `1`–`9` | move the item to container N **only for the day/week/month you're looking at** |
-| `⇧1`–`⇧9` | move it always (a rule; history included) |
-| `0` / `⇧0` | back to `other` (only this period / remove the rule) |
-| `⌫` / `⇧⌫` | ignore it (only this period / always) |
+| `↑ ↓ ← →` | select (selecting a container filters the columns) |
+| `⌫` / `⇧⌫` | ignore the item (only this period / always) |
 | `enter` | open a group, filter by a container |
-| `⌘Z` | undo the window's last move |
+| `⌘Z` | undo the window's last change |
 
-Dragging works too (hold ⇧ while dropping = always). Time in `ignored` is never counted.
+Right-click a container to **rename** it, **archive** it (its rules stop from that day: past time
+stays, new time goes to `general` until you reassign it; unarchive turns them back on), or
+**export** a CSV (`date,container,kind,item,minutes`) for the period on screen or all time.
+"+ New container" turns into a text field right in the column (drop items on it to move them in).
+`general` is where unassigned time goes (internally `other`); rename it like any container.
+
+Time in `ignored` is never counted.
 
 **Stats**: total, average per active day (≥ 30 min), bars per hour/day, share per
 container, average per weekday, top items and a GitHub-style heatmap of the last 12
@@ -125,11 +131,12 @@ project name usually catches the documents you have open.
 ttt                     the app
 ttt daily|weekly|monthly [--container NAME]
 ttt unmapped [--days N] where 'other' time goes
-ttt containers [new NAME | group CHILD PARENT | ungroup CHILD | add NAME --domain D --path P --app A --title T --profile P | rm NAME | undo]
+ttt containers [new NAME | rename OLD NEW | archive|unarchive NAME | group CHILD PARENT | ungroup CHILD | add NAME --domain D --path P --app A --title T --profile P | rm NAME | undo]
 ttt move site|app|path VALUE CONTAINER --from YYYY-MM-DD --to YYYY-MM-DD   only those days
 ttt move site|app|path VALUE CONTAINER --always                            as a rule
 ttt move doc|page NAME CONTAINER --always --in APP_OR_SITE                 one file, as a rule
 ttt undo                undo the last move (rules and per-period moves)
+ttt export CONTAINER [--from D --to D]   CSV: date,container,kind,item,minutes
 ttt daily|weekly|monthly --json [--offset N]   data for the macOS window
 ttt daily|weekly|monthly --stats --json [--offset N]   stats for the window
 ttt heatmap --json      time per day, last 365 days
