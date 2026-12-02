@@ -88,3 +88,13 @@ def test_mic_or_camera_on_is_not_idle(monkeypatch):
 def test_av_busy_real_call_returns_bool():
     import collect
     assert collect.av_busy() in (True, False)  # mai eccezioni, anche senza CoreAudio
+
+
+def test_parse_ae_mru_joins_wrapped_path():
+    from collect import parse_ae_mru
+    text = ('\t"MRU Project Path ID # 0, File Path" = "/Users/l/Dropbox/work/acme/de"\\\n'
+            '\t\t"sign/acme-reel.aep"\n'
+            '\t"MRU Project Path ID # 0, IsAnywhere" = 00\n')
+    assert parse_ae_mru(text) == "/Users/l/Dropbox/work/acme/design/acme-reel.aep"
+    assert parse_ae_mru('\t"MRU Project Path ID # 0, File Path" = "/x/a.aep"\n\t"k" = "v"\n') == "/x/a.aep"
+    assert parse_ae_mru("") == ""

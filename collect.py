@@ -143,6 +143,32 @@ def av_busy():
         return False
 
 
+AE_PREFS_GLOB = "~/Library/Preferences/Adobe/After Effects/*/Adobe After Effects * Prefs.txt"
+_ae_cache = {}
+
+
+def parse_ae_mru(text):
+    """Ultimo progetto aperto dal file prefs di AE ('' se assente). Righe lunghe spezzate con `"\\`."""
+    m = re.search(r'"MRU Project Path ID # 0, File Path" = "((?:[^"]*"\\\s*")*[^"]*)"', text)
+    return re.sub(r'"\\\s*"', "", m.group(1)) if m else ""
+
+
+def ae_project():
+    """AE 2027 non espone finestre via Accessibility: il progetto corrente e' il primo MRU.
+    AE tiene aperto un solo progetto alla volta, quindi l'MRU #0 e' quello corrente."""
+    import glob
+
+    files = glob.glob(os.path.expanduser(AE_PREFS_GLOB))
+    if not files:
+        return ""
+    path = max(files, key=os.path.getmtime)
+    mtime = os.path.getmtime(path)
+    if _ae_cache.get("key") != (path, mtime):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            _ae_cache.update(key=(path, mtime), value=parse_ae_mru(f.read().replace("\r", "\n")))
+    return _ae_cache["value"]
+
+
 def collect_sample(now_epoch, idle_limit=IDLE_SECS, allow_browser=True):
     sample = {"ts": now_epoch, "app_name": None, "bundle_id": None,
               "kind": "app", "domain": None, "finder_path": None,
@@ -191,6 +217,11 @@ def collect_sample(now_epoch, idle_limit=IDLE_SECS, allow_browser=True):
         sample["title"] = _run(["osascript", "-e", TITLE_SCRIPT]) or None
     except Exception:
         sample["title"] = None  # shortcut: titolo best-effort, mai bloccare il campione
+    if name == "After Effects" and (sample["title"] or "After Effects") == "After Effects":
+        try:
+            sample["title"] = ae_project() or sample["title"]
+        except Exception:
+            pass
     return sample
 
 
